@@ -1,29 +1,69 @@
-# Godot 4+ specific ignores
+# Godot editor/import caches and generated Android build tree
 .godot/
+.import/
+.mono/
 /android/
+export_credentials.cfg
 
-# Generated source snapshot
+# .NET builds and private editor state
+bin/
+obj/
+.vs/
+.idea/
+*.csproj.user
+*.suo
+*.userprefs
+.vscode/*.local.json
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local credentials (sample environment files and release presets are source)
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.keystore
+*.jks
+*.pfx
+*.p12
+
+# Exported builds, never the source export presets or original art
+/builds/
+/build/
+/dist/
+/export/
+/exports/
+/releases/
+*.apk
+*.aab
+*.msix
+*.appxbundle
+
+# Test runs, local render output and snapshots. Keep test source, art, .import and .uid files.
+/scratch/
+/tmp/
+/artifacts/
+/captures/
+/screenshots/
+/qa-output/
+/test-results/
+/TestResults/
+/tests/captures/
+/tests/output/
+/tests/results/
+/tools/captures/
+/tools/scratch/
+/main_menu/art/captures/
+coverage/
+*.log
+*.dmp
 full_source_code.pdf
 
-# Local sandbox scripts & temporary logs
+# Local sandbox helpers
 *-sbx*.ps1
 fetch-cloud-image.ps1
 dogwatcher.bat
-watchdog.log
-*.png
-*.png.import
-!assets/**/*.png
-!assets/**/*.png.import
-
-# Local tests & verification captures
-/tests/
-
-# Exported binaries
-/builds/
-*.apk
-
-# C# / .NET build outputs
-bin/
-obj/
-*.csproj.user
-.vs/

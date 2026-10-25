@@ -41,11 +41,12 @@ public partial class SlimeSettings : Node
     [Signal] public delegate void keybindings_changedEventHandler();
     public const string SAVE_PATH = "user://settings.cfg";
     public static readonly List<Vector2I> RESOLUTIONS = new List<Vector2I> { new Vector2I(1280, 720), new Vector2I(1600, 900), new Vector2I(1920, 1080), new Vector2I(2560, 1440), new Vector2I(3840, 2160) };
+    public const int DefaultResolutionIndex = 1; // 1600 x 900; keep existing saved indices stable.
     public static readonly List<int> FPS_OPTIONS = new List<int> { 0, 30, 60, 120, 144, 240 };
-    public static readonly List<GDict> QUALITY_PRESETS = new List<GDict> { new GDict { { "index", 0 }, { "name", "Low" }, { "render_scale", 0.58f }, { "scaling_mode", (int)(Viewport.Scaling3DModeEnum.Bilinear) }, { "fxaa", false }, { "msaa", (int)(Viewport.Msaa.Disabled) }, { "msaa_idx", 0 }, { "shadow_enabled", false }, { "shadow_distance", 30.0f }, { "shadow_splits", (int)(DirectionalLight3D.ShadowMode.Orthogonal) }, { "shadow_idx", 0 }, { "grass_mult", 0.20f }, { "vis_grass", 50.0f }, { "vis_trees_3d", 75.0f }, { "vis_trees", 280.0f }, { "vis_rocks", 120.0f }, { "vis_veg", 100.0f }, { "dof_far", false } }, new GDict { { "index", 1 }, { "name", "Medium" }, { "render_scale", 0.78f }, { "scaling_mode", (int)(Viewport.Scaling3DModeEnum.Fsr) }, { "fxaa", true }, { "msaa", (int)(Viewport.Msaa.Disabled) }, { "msaa_idx", 0 }, { "shadow_enabled", true }, { "shadow_distance", 60.0f }, { "shadow_splits", (int)(DirectionalLight3D.ShadowMode.Orthogonal) }, { "shadow_idx", 1 }, { "grass_mult", 0.55f }, { "vis_grass", 105.0f }, { "vis_trees_3d", 115.0f }, { "vis_trees", 420.0f }, { "vis_rocks", 300.0f }, { "vis_veg", 260.0f }, { "dof_far", false } }, new GDict { { "index", 2 }, { "name", "High" }, { "render_scale", 1.0f }, { "scaling_mode", (int)(Viewport.Scaling3DModeEnum.Bilinear) }, { "fxaa", false }, { "msaa", (int)(Viewport.Msaa.Msaa2X) }, { "msaa_idx", 1 }, { "shadow_enabled", true }, { "shadow_distance", 120.0f }, { "shadow_splits", (int)(DirectionalLight3D.ShadowMode.Parallel2Splits) }, { "shadow_idx", 2 }, { "grass_mult", 1.0f }, { "vis_grass", 160.0f }, { "vis_trees_3d", 150.0f }, { "vis_trees", 600.0f }, { "vis_rocks", 450.0f }, { "vis_veg", 400.0f }, { "dof_far", false } }, new GDict { { "index", 3 }, { "name", "Ultra" }, { "render_scale", 1.0f }, { "scaling_mode", (int)(Viewport.Scaling3DModeEnum.Bilinear) }, { "fxaa", false }, { "msaa", (int)(Viewport.Msaa.Msaa4X) }, { "msaa_idx", 2 }, { "shadow_enabled", true }, { "shadow_distance", 200.0f }, { "shadow_splits", (int)(DirectionalLight3D.ShadowMode.Parallel4Splits) }, { "shadow_idx", 3 }, { "grass_mult", 1.3f }, { "vis_grass", 220.0f }, { "vis_trees_3d", 190.0f }, { "vis_trees", 800.0f }, { "vis_rocks", 600.0f }, { "vis_veg", 550.0f }, { "dof_far", true } } };
+    public static readonly List<GDict> QUALITY_PRESETS = new List<GDict> { new GDict { { "index", 0 }, { "name", "Low" }, { "render_scale", 0.58f }, { "scaling_mode", (int)(Viewport.Scaling3DModeEnum.Bilinear) }, { "fxaa", false }, { "msaa", (int)(Viewport.Msaa.Disabled) }, { "msaa_idx", 0 }, { "shadow_enabled", false }, { "shadow_distance", 16.0f }, { "shadow_splits", (int)(DirectionalLight3D.ShadowMode.Orthogonal) }, { "shadow_idx", 1 }, { "grass_mult", 0.20f }, { "vis_grass", 50.0f }, { "vis_trees_3d", 75.0f }, { "vis_trees", 280.0f }, { "vis_rocks", 120.0f }, { "vis_veg", 100.0f }, { "dof_far", false } }, new GDict { { "index", 1 }, { "name", "Medium" }, { "render_scale", 0.78f }, { "scaling_mode", (int)(Viewport.Scaling3DModeEnum.Fsr) }, { "fxaa", true }, { "msaa", (int)(Viewport.Msaa.Disabled) }, { "msaa_idx", 0 }, { "shadow_enabled", true }, { "shadow_distance", 42.0f }, { "shadow_splits", (int)(DirectionalLight3D.ShadowMode.Orthogonal) }, { "shadow_idx", 1 }, { "grass_mult", 0.55f }, { "vis_grass", 105.0f }, { "vis_trees_3d", 115.0f }, { "vis_trees", 420.0f }, { "vis_rocks", 300.0f }, { "vis_veg", 260.0f }, { "dof_far", false } }, new GDict { { "index", 2 }, { "name", "High" }, { "render_scale", 1.0f }, { "scaling_mode", (int)(Viewport.Scaling3DModeEnum.Bilinear) }, { "fxaa", false }, { "msaa", (int)(Viewport.Msaa.Msaa2X) }, { "msaa_idx", 1 }, { "shadow_enabled", true }, { "shadow_distance", 120.0f }, { "shadow_splits", (int)(DirectionalLight3D.ShadowMode.Parallel2Splits) }, { "shadow_idx", 2 }, { "grass_mult", 1.0f }, { "vis_grass", 160.0f }, { "vis_trees_3d", 150.0f }, { "vis_trees", 600.0f }, { "vis_rocks", 450.0f }, { "vis_veg", 400.0f }, { "dof_far", false } }, new GDict { { "index", 3 }, { "name", "Ultra" }, { "render_scale", 1.0f }, { "scaling_mode", (int)(Viewport.Scaling3DModeEnum.Bilinear) }, { "fxaa", false }, { "msaa", (int)(Viewport.Msaa.Msaa4X) }, { "msaa_idx", 2 }, { "shadow_enabled", true }, { "shadow_distance", 200.0f }, { "shadow_splits", (int)(DirectionalLight3D.ShadowMode.Parallel4Splits) }, { "shadow_idx", 3 }, { "grass_mult", 1.3f }, { "vis_grass", 220.0f }, { "vis_trees_3d", 190.0f }, { "vis_trees", 800.0f }, { "vis_rocks", 600.0f }, { "vis_veg", 550.0f }, { "dof_far", true } } };
     public const int BASE_GRASS_COUNT = 38000;
-    public static readonly List<GDict> REBINDABLE_ACTIONS = new List<GDict> { new GDict { { "action", "move_forward" }, { "label", "Move Forward" } }, new GDict { { "action", "move_back" }, { "label", "Move Backward" } }, new GDict { { "action", "move_left" }, { "label", "Move Left" } }, new GDict { { "action", "move_right" }, { "label", "Move Right" } }, new GDict { { "action", "run" }, { "label", "Sprint / Fast Crawl" } }, new GDict { { "action", "jump" }, { "label", "Jump (Hold to Charge)" } }, new GDict { { "action", "split_follow" }, { "label", "Split Follower Clone" } }, new GDict { { "action", "split_roam" }, { "label", "Split Roamer Clone" } }, new GDict { { "action", "merge_clones" }, { "label", "Merge Nearby Clones" } } };
-    public static readonly GDict DEFAULTS = new GDict { { "display", new GDict { { "window_mode", 0 }, { "resolution_index", 2 }, { "vsync", false }, { "max_fps", 0 }, { "ui_scale", 1.0f } } }, { "graphics", new GDict { { "quality_preset", 0 }, { "msaa", 0 }, { "shadow_quality", 0 }, { "grass_density", 0.4f }, { "jiggle_strength", 1.0f } } }, { "audio", new GDict { { "master_volume", 85.0f }, { "music_volume", 70.0f }, { "sfx_volume", 85.0f }, { "ui_volume", 80.0f }, { "mute_unfocused", true }, { "muted", false } } }, { "controls", new GDict { { "mouse_sensitivity", 0.007f }, { "invert_y", false }, { "zoom_speed", 0.30f } } }, { "mobile", new GDict { { "joystick_size", 1.0f }, { "joystick_x", 0.0f }, { "joystick_y", 0.0f }, { "buttons_size", 1.0f }, { "buttons_x", 0.0f }, { "buttons_y", 0.0f } } }, { "accessibility", new GDict { { "reduce_motion", false }, { "high_contrast", false }, { "text_scale", 1.0f } } }, { "gameplay", new GDict { { "night_mode", false }, { "time_mode", "dynamic" }, { "show_hud_hints", true } } } };
+    public static readonly List<GDict> REBINDABLE_ACTIONS = new List<GDict> { new GDict { { "action", "move_forward" }, { "label", "Move Forward" } }, new GDict { { "action", "move_back" }, { "label", "Move Backward" } }, new GDict { { "action", "move_left" }, { "label", "Move Left" } }, new GDict { { "action", "move_right" }, { "label", "Move Right" } }, new GDict { { "action", "run" }, { "label", "Sprint / Fast Crawl" } }, new GDict { { "action", "jump" }, { "label", "Jump (Hold to Charge)" } }, new GDict { { "action", "split_follow" }, { "label", "Split Follower Clone" } }, new GDict { { "action", "split_roam" }, { "label", "Split Roamer Clone" } }, new GDict { { "action", "merge_clones" }, { "label", "Merge Nearby Clones" } }, new GDict { { "action", "open_map" }, { "label", "Field Atlas" } } };
+    public static readonly GDict DEFAULTS = new GDict { { "display", new GDict { { "window_mode", 0 }, { "resolution_index", DefaultResolutionIndex }, { "vsync", false }, { "max_fps", 0 }, { "ui_scale", 1.0f } } }, { "graphics", new GDict { { "quality_preset", 0 }, { "msaa", 0 }, { "shadow_quality", 1 }, { "grass_density", 0.4f }, { "jiggle_strength", 1.0f } } }, { "audio", new GDict { { "master_volume", 85.0f }, { "music_volume", 70.0f }, { "sfx_volume", 85.0f }, { "ui_volume", 80.0f }, { "mute_unfocused", true }, { "muted", false } } }, { "controls", new GDict { { "mouse_sensitivity", 0.007f }, { "invert_y", false }, { "zoom_speed", 0.30f } } }, { "accessibility", new GDict { { "reduce_motion", false }, { "high_contrast", false }, { "text_scale", 1.0f } } }, { "gameplay", new GDict { { "night_mode", false }, { "time_mode", "dynamic" }, { "show_hud_hints", true }, { "show_area_titles", true } } } };
     public GDict _data = new GDict();
     public GDict _default_bindings = new GDict();
     public GDict _custom_bindings = new GDict();
@@ -158,7 +159,11 @@ public partial class SlimeSettings : Node
         }
         Variant prev = DGet(VDict(_data[category]), key);
         VDict(_data[category])[key] = value;
-        _apply_category(category);
+        // A UI-scale, FPS or VSync change must not undo a manually dragged window size.
+        if (category == "display" && key is not ("resolution_index" or "window_mode"))
+            ApplyDisplay(applyWindow: false);
+        else
+            _apply_category(category);
         if (!VariantEquals(prev, value))
         {
             EmitSignal(SignalName.settings_changed, category, key, value);
@@ -536,19 +541,59 @@ public partial class SlimeSettings : Node
                 if (cfg.HasSectionKey("keybindings", VStr(act)))
                 {
                     Variant loaded = cfg.GetValue("keybindings", VStr(act), _default_bindings[act]);
-                    if (loaded.VariantType == Variant.Type.Array && VArr(loaded).Count > 0)
+                    if (TryReadKeyBinding(loaded, out int[] codes))
                     {
-                        List<int> typed = new List<int>();
-                        foreach (Variant c in VArr(loaded))
-                        {
-                            typed.Add(VInt(c));
-                        }
-                        _custom_bindings[act] = Variant.From(typed.ToArray());
+                        _custom_bindings[act] = Variant.From(codes);
                         _rebuild_input_map_action(VStr(act));
                     }
                 }
             }
+            // An older custom layout may already own J. Keep the existing
+            // action intact; Map can still be opened on the HUD or rebound.
+            if (!cfg.HasSectionKey("keybindings", "open_map"))
+            {
+                foreach (Variant action in _default_bindings.Keys)
+                {
+                    if (VStr(action) == "open_map" || !get_action_keys(VStr(action)).Contains((int)Key.J))
+                        continue;
+                    _custom_bindings["open_map"] = Variant.From(Array.Empty<int>());
+                    _rebuild_input_map_action("open_map");
+                    break;
+                }
+            }
         }
+    }
+
+    private static bool TryReadKeyBinding(Variant saved, out int[] codes)
+    {
+        codes = Array.Empty<int>();
+        if (saved.VariantType == Variant.Type.PackedInt32Array)
+        {
+            codes = saved.AsInt32Array();
+        }
+        else if (saved.VariantType == Variant.Type.Array)
+        {
+            using var legacy = saved.AsGodotArray();
+            var parsed = new int[legacy.Count];
+            for (int i = 0; i < parsed.Length; i++)
+            {
+                Variant code = legacy[i];
+                if (code.VariantType != Variant.Type.Int || code.AsInt64() is <= 0 or > int.MaxValue)
+                    return false;
+                parsed[i] = code.AsInt32();
+            }
+            codes = parsed;
+        }
+        else
+        {
+            return false;
+        }
+
+        // An empty array is intentional when moving a key away from an action.
+        // Malformed values must not erase a working default binding.
+        foreach (int code in codes)
+            if (code <= 0 || !Enum.IsDefined((Key)code)) return false;
+        return true;
     }
 
     public void apply_all()
@@ -588,7 +633,9 @@ public partial class SlimeSettings : Node
         }
     }
 
-    public void _apply_display()
+    public void _apply_display() => ApplyDisplay(applyWindow: true);
+
+    private void ApplyDisplay(bool applyWindow)
     {
         if ((DisplayServer.GetName() == "headless"))
         {
@@ -597,7 +644,7 @@ public partial class SlimeSettings : Node
         SceneTree st = _scene_tree();
         Window root_win = ((st != null) ? st.Root : null);
         bool is_embedded_win = (((((root_win != null) && root_win.IsEmbedded())) || Engine.IsEmbeddedInEditor()) || ((Array.IndexOf(OS.GetCmdlineArgs(), "--wid") >= 0)));
-        if (!(is_embedded_win))
+        if (!is_embedded_win && applyWindow)
         {
             int mode = VInt(get_value("display", "window_mode", 0));
             DisplayServer.WindowMode cur_mode = DisplayServer.WindowGetMode();
@@ -613,7 +660,7 @@ public partial class SlimeSettings : Node
                 {
                     DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed);
                 }
-                int res_idx = clampi(VInt(get_value("display", "resolution_index", 2)), 0, (RESOLUTIONS.Count - 1));
+                int res_idx = clampi(VInt(get_value("display", "resolution_index", DefaultResolutionIndex)), 0, (RESOLUTIONS.Count - 1));
                 Vector2I target_size = RESOLUTIONS[res_idx];
                 if ((DisplayServer.WindowGetSize() != target_size))
                 {
@@ -642,6 +689,9 @@ public partial class SlimeSettings : Node
                     DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
                 }
             }
+        }
+        if (!is_embedded_win)
+        {
             bool vsync = VBool(get_value("display", "vsync", false));
             DisplayServer.VSyncMode target_vsync = (vsync ? DisplayServer.VSyncMode.Enabled : DisplayServer.VSyncMode.Disabled);
             if ((DisplayServer.WindowGetVsyncMode() != target_vsync))
@@ -740,8 +790,20 @@ public partial class SlimeSettings : Node
         _apply_to_active_scene();
     }
 
+    // Both the authored cave scene and the procedural vault can arrive
+    // after settings have been applied. Keep only those two keys in sync
+    // rather than scanning every light or waking up the whole world.
+    private const string CaveKeys = "cave_sky_shadow_keys";
+    private bool _useCaveShadowMaps;
+
     public void _on_tree_node_added(Node node)
     {
+        if (node is SpotLight3D spot &&
+            (spot.Name == "SkylightKeySpot" || spot.Name == "RatVaultSkylightSpot"))
+        {
+            if (!spot.IsInGroup(CaveKeys)) spot.AddToGroup(CaveKeys);
+            spot.ShadowEnabled = _useCaveShadowMaps;
+        }
         SceneTree st = _scene_tree();
         if (((st != null) && (node == st.CurrentScene)))
         {
@@ -771,13 +833,21 @@ public partial class SlimeSettings : Node
         {
             jiggle = minf(jiggle, 0.35f);
         }
-        float night = (VBool(get_value("gameplay", "night_mode", false)) ? 1.0f : 0.0f);
+        bool has_time_weather = scene.GetNodeOrNull("WorldTimeWeather") != null;
+        float night = !has_time_weather && VBool(get_value("gameplay", "night_mode", false)) ? 1.0f : 0.0f;
         float sens = VFloat(get_value("controls", "mouse_sensitivity", 0.007f));
         float zoom_spd = VFloat(get_value("controls", "zoom_speed", 0.30f));
-        bool show_hints = VBool(get_value("gameplay", "show_hud_hints", true));
         float grass_mult = VFloat(get_value("graphics", "grass_density", preset["grass_mult"]));
         int shadow_q = VInt(get_value("graphics", "shadow_quality", preset["shadow_idx"]));
         bool low_lod = ((q_idx == 0));
+        // Low uses camera-local, instanced ground shadows instead of a
+        // second render of the terrain. Off disables this layer too. Higher
+        // presets and an explicit higher shadow override keep their cascades.
+        bool groundOnly = low_lod && shadow_q == 1;
+        scene.GetNodeOrNull<WorldEcosystem>("WorldEcosystem")?.SetGroundShadows(groundOnly);
+        _useCaveShadowMaps = shadow_q > 0 && !groundOnly;
+        foreach (var key in st.GetNodesInGroup(CaveKeys))
+            if (key is SpotLight3D spot) spot.ShadowEnabled = _useCaveShadowMaps;
         SlimeProps props = (scene.GetNodeOrNull("Ecosystem") as SlimeProps);
         if ((props != null))
         {
@@ -823,25 +893,23 @@ public partial class SlimeSettings : Node
         {
             hud = (scene.GetNodeOrNull("CanvasLayer/HUD") as SlimeHud);
         }
-        if ((hud != null))
-        {
-            if (hud.HasMethod("set_hint_visible"))
-            {
-                hud.set_hint_visible(show_hints);
-            }
-            else if (((hud._hint != null) && (hud._hint.GetParent() != null)))
-            {
-                ((CanvasItem)hud._hint.GetParent()).Visible = show_hints;
-            }
-        }
-        bool has_time_weather = (scene.GetNodeOrNull("WorldTimeWeather") != null);
+        hud?.ConfigureAreaTitles(VBool(get_value("gameplay", "show_area_titles", true)),
+                                 VBool(get_value("accessibility", "reduce_motion", false)));
         DirectionalLight3D sun = (scene.GetNodeOrNull("Sun") as DirectionalLight3D);
         if ((sun != null))
         {
-            bool shadow_on = (VBool(preset["shadow_enabled"]) && ((shadow_q > 0)));
-            sun.ShadowEnabled = shadow_on;
-            sun.DirectionalShadowMaxDistance = VFloat(preset["shadow_distance"]);
-            sun.DirectionalShadowMode = (DirectionalLight3D.ShadowMode)VInt(preset["shadow_splits"]);
+            // Low + Near uses the ground layer above. Higher explicit
+            // shadow settings remain independent of the render scale.
+            int presetShadow = VInt(preset["shadow_idx"]);
+            var shadowProfile = shadow_q == presetShadow ? preset :
+                QUALITY_PRESETS[Mathf.Clamp(shadow_q, 0, QUALITY_PRESETS.Count-1)];
+            sun.ShadowEnabled = shadow_q > 0 && VBool(shadowProfile["shadow_enabled"]);
+            sun.DirectionalShadowMaxDistance = VFloat(shadowProfile["shadow_distance"]);
+            sun.DirectionalShadowMode = (DirectionalLight3D.ShadowMode)VInt(shadowProfile["shadow_splits"]);
+            sun.DirectionalShadowFadeStart = .74f;
+            sun.ShadowNormalBias = 1.32f;
+            sun.ShadowBias = .115f;
+            sun.ShadowBlur = .72f;
             if (!(has_time_weather))
             {
                 float day_sun_energy = 1.38f;
@@ -910,13 +978,21 @@ public partial class SlimeSettings : Node
         }
     }
 
+    // Keep startup, terrain rebuilds and live quality changes on the same range.
+    // On desktop Low, retain the authored 50 m so the inexpensive distant tufts
+    // fill the next field, not just the patch containing the camera.
+    internal static float GrassVisibilityDistance(GDict preset)
+    {
+        return clampf(DFloat(preset, "vis_grass", 160.0f) * 0.56f, 50.0f, 95.0f);
+    }
+
     public void _apply_terrain_visibility_ranges(Node terrain, GDict preset)
     {
-        float vis_grass = clampf(((float)(DFloat(preset, "vis_grass", 160.0f)) * 0.56f), 28.0f, 95.0f);
-        float vis_trees_3d = (float)(DFloat(preset, "vis_trees_3d", 115.0f));
-        float vis_trees = (float)(DFloat(preset, "vis_trees", 420.0f));
-        float vis_rocks = (float)(DFloat(preset, "vis_rocks", 450.0f));
-        float vis_veg = (float)(DFloat(preset, "vis_veg", 400.0f));
+        float vis_grass = GrassVisibilityDistance(preset);
+        float vis_trees_3d = DFloat(preset, "vis_trees_3d", 115.0f);
+        float vis_trees = DFloat(preset, "vis_trees", 420.0f);
+        float vis_rocks = DFloat(preset, "vis_rocks", 450.0f);
+        float vis_veg = DFloat(preset, "vis_veg", 400.0f);
         if ((terrain.Get("_active_grass_vis_end").VariantType != Variant.Type.Nil))
         {
             terrain.Set("_active_grass_vis_end", vis_grass);
@@ -1037,7 +1113,8 @@ public partial class SlimeSettings : Node
             GDict preset = QUALITY_PRESETS[q_idx];
             if ((terrain.Get("_active_grass_vis_end").VariantType != Variant.Type.Nil))
             {
-                terrain.Set("_active_grass_vis_end", clampf(((float)(DFloat(preset, "vis_grass", 160.0f)) * 0.56f), 28.0f, 95.0f));
+                float grass_vis_end = GrassVisibilityDistance(preset);
+                terrain.Set("_active_grass_vis_end", grass_vis_end);
             }
             if (((grass_node != null) && terrain.HasMethod("_build_grass_multimesh")))
             {

@@ -13,6 +13,7 @@ public partial class MainMenu
     private HBoxContainer _desktopLoadActions;
     private Button _desktopLoadRetry;
     private ulong _desktopLoadStart;
+    private LoadingScenery Scenery => loading_overlay?.GetNodeOrNull<LoadingScenery>("Scenery");
 
     private static bool TraceLoad => Array.Exists(OS.GetCmdlineUserArgs(), static x => x == "--trace-desktop-load");
 
@@ -41,6 +42,8 @@ public partial class MainMenu
         {
             _desktopLoadPhase = LoadPhase.Idle;
             _is_loading = false;
+            Scenery?.Stop(releasePhoto: true);
+            UpdateTitleMotion();
             loading_overlay?.Hide();
             play_btn?.GrabFocus();
         };
@@ -57,6 +60,7 @@ public partial class MainMenu
         if (_is_loading) return;
         if (_active_sheet != ActiveSheet.NONE) _show_sheet(ActiveSheet.NONE);
         _is_loading = true;
+        UpdateTitleMotion();
         _desktopLoadStart = Time.GetTicksMsec();
         _desktopLoadPhase = LoadPhase.Resources;
         _engineProgress.Clear();
@@ -66,6 +70,7 @@ public partial class MainMenu
         ShowDesktopProgress(null);
         if (loading_status_lbl != null) loading_status_lbl.Text = "Loading scene resources…";
         loading_overlay?.Show();
+        Scenery?.Start(DesktopLoadReducesMotion());
         Error request = ResourceLoader.LoadThreadedRequest(game_scene_path, "PackedScene");
         if (request != Error.Ok)
         {
@@ -76,10 +81,13 @@ public partial class MainMenu
         SetProcess(true);
     }
 
+    private bool DesktopLoadReducesMotion() =>
+        _settings != null && _settings.get_value("accessibility", "reduce_motion", false).AsBool();
+
     private void ShowDesktopProgress(double? fraction)
     {
         if (loading_bar == null) return;
-        bool reducedMotion = _settings != null && _settings.get_value("accessibility", "reduce_motion", false).AsBool();
+        bool reducedMotion = DesktopLoadReducesMotion();
         loading_bar.Visible = fraction.HasValue || !reducedMotion;
         loading_bar.Indeterminate = !fraction.HasValue;
         if (fraction.HasValue) loading_bar.Value = fraction.Value * 100;
@@ -192,6 +200,7 @@ public partial class MainMenu
         }
         // The tree's committed scene and its deferred initialization must exist before revealing it.
         await carrier.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        carrier.GetNodeOrNull<LoadingScenery>("LoadingOverlay/Scenery")?.Stop(releasePhoto: true);
         carrier.Hide();
         if (DisplayServer.GetName() != "headless")
             await carrier.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
@@ -202,6 +211,7 @@ public partial class MainMenu
     private static void ShowWorldStartupFailure(SceneTree tree, CanvasLayer carrier, DesktopWorldBoot boot)
     {
         var surface = carrier.GetNodeOrNull<Control>("LoadingOverlay");
+        surface?.GetNodeOrNull<LoadingScenery>("Scenery")?.Stop();
         var caption = surface?.GetNodeOrNull<Label>("Center/VBox/StatusLabel");
         var bar = surface?.GetNodeOrNull<ProgressBar>("Center/VBox/ProgressBar");
         var column = surface?.GetNodeOrNull<VBoxContainer>("Center/VBox");
@@ -230,6 +240,7 @@ public partial class MainMenu
         _desktopLoadPhase = LoadPhase.Error;
         _is_loading = false;
         SetProcess(false);
+        Scenery?.Stop();
         loading_bar?.Hide();
         if (loading_status_lbl != null) loading_status_lbl.Text = "Couldn’t start the world";
         if (_desktopLoadError != null)

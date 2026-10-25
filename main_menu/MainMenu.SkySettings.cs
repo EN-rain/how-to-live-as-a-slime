@@ -13,7 +13,7 @@ public partial class MainMenu
     private void PrepareDesktopSettings()
     {
         if (settings_card == null || settings_tab_bar == null || settings_pages_container == null) return;
-        _skySettingsTheme = (Theme)SkyDialSkin.DesktopTheme().Duplicate();
+        _skySettingsTheme = (Theme)TitleNotebookSkin.ThemeForMenu().Duplicate();
         _skySettingsTheme.DefaultFont = new SystemFont
         {
             FontNames = new[] { "Segoe UI", "Noto Sans", "Liberation Sans", "sans-serif" },
@@ -74,6 +74,7 @@ public partial class MainMenu
         _skySettingsClose.ThemeTypeVariation = "NotebookPrimary";
         _skySettingsClose.CustomMinimumSize = new Vector2(92, 38);
         _skySettingsClose.AddThemeFontSizeOverride("font_size", 16);
+        settings_reset_btn.CustomMinimumSize = new Vector2(128, 38);
         settings_reset_btn.AddThemeFontSizeOverride("font_size", 15);
         settings_tab_bar.AddThemeConstantOverride("h_separation", 10);
         settings_tab_bar.AddThemeConstantOverride("v_separation", 6);
@@ -135,7 +136,9 @@ public partial class MainMenu
                 if (row.GetChild(1) is OptionButton option)
                 {
                     option.CustomMinimumSize = new Vector2(pickWidth, compact ? 30 : 34);
-                    option.SizeFlagsHorizontal = Control.SizeFlags.Fill;
+                    option.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
+                    option.FitToLongestItem = false;
+                    option.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
                 }
                 else if (row.GetChild(1) is HSlider slider)
                 {

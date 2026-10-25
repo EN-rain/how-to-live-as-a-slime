@@ -29,8 +29,6 @@ public partial class MainMenu : Control
     public ProgressBar loading_bar;
     [Export]
     public Label loading_status_lbl;
-    [Export]
-    public float min_loading_duration = 0.3f;
     [ExportGroup("Navigation Buttons")]
     [Export]
     public Button play_btn;
@@ -142,8 +140,6 @@ public partial class MainMenu : Control
     public Label text_scale_val;
     [ExportSubgroup("Gameplay Settings")]
     [Export]
-    public CheckButton night_mode_chk;
-    [Export]
     public CheckButton hud_hints_chk;
     [ExportGroup("Quit Modal")]
     [Export]
@@ -159,7 +155,6 @@ public partial class MainMenu : Control
     public int _active_settings_tab = 0;
     public GDict _rebind_buttons = new GDict();
     public string _awaiting_rebind_action = "";
-    public float _night_target = 0.0f;
     public HSlider _gate_width_slider
     {
         get
@@ -175,8 +170,6 @@ public partial class MainMenu : Control
         }
     }
     public bool _is_loading = false;
-    public float _loading_elapsed = 0.0f;
-    public float _display_progress = 0.0f;
 
     public override void _Ready()
     {
@@ -188,7 +181,8 @@ public partial class MainMenu : Control
         }
         SetProcess(false);
         _setup_exported_nodes();
-        if (SkyDialSkin.Desktop) ApplySkyDialMenu();
+        ApplySkyDialMenu();
+        BindTitleLandscape();
         _sync_from_settings();
         Resized += FitNotebook;
         FitNotebook();
@@ -205,15 +199,13 @@ public partial class MainMenu : Control
 
     private void ApplySkyDialMenu()
     {
-        Theme = SkyDialSkin.DesktopTheme();
+        Theme = TitleNotebookSkin.ThemeForMenu();
         var navy = GetNode<Control>("MainMargin/MainLayout/LeftMenu");
         navy.Theme = Theme;
         GetNode<ColorRect>("Background").Color = new Color("efe8d3");
         SkyDialSkin.Title(navy.GetNode<Label>("Lockup/GameTitle"), new Color("244139"));
         SkyDialSkin.Title(navy.GetNode<Label>("Lockup/SlimeTitle"), new Color("22556a"));
-        play_btn.ThemeTypeVariation = "NotebookPrimary";
-        credits_btn.ThemeTypeVariation = "";
-        quit_btn.ThemeTypeVariation = "";
+        TitleTrailControls.Configure(play_btn, guide_btn, settings_btn, credits_btn, quit_btn);
         foreach (var sheet in new[] { guide_card, settings_card, credits_card })
         {
             SkyDialSkin.Panel(sheet, 17, 12);
@@ -229,24 +221,16 @@ public partial class MainMenu : Control
         {
             loading_overlay.GetNode<ColorRect>("Bg").Color = new Color("152b32");
             SkyDialSkin.Title(loading_status_lbl, SkyDialSkin.Cream);
-            if (loading_status_lbl != null) loading_status_lbl.AddThemeFontSizeOverride("font_size", 18);
-            var loadingPaper = new Panel { Name = "SkyDialLoadPaper", MouseFilter = MouseFilterEnum.Ignore };
-            loading_overlay.AddChild(loadingPaper);
-            loading_overlay.MoveChild(loadingPaper, 1);
-            loadingPaper.SetAnchorsPreset(LayoutPreset.Center);
-            loadingPaper.OffsetLeft = -190;
-            loadingPaper.OffsetRight = 190;
-            loadingPaper.OffsetTop = -64;
-            loadingPaper.OffsetBottom = 64;
-            loadingPaper.AddThemeStyleboxOverride("panel", SkyDialSkin.Paint("notebook", Colors.White));
+            loading_status_lbl?.AddThemeFontSizeOverride("font_size", 19);
+            loading_status_lbl?.AddThemeColorOverride("font_shadow_color", new Color("07191cec"));
+            loading_status_lbl?.AddThemeConstantOverride("shadow_offset_y", 2);
         }
         CreateDesktopLoadControls();
     }
 
     // Only the desktop labels changed here; setting indices and persisted values are untouched.
-    private static string DisplayMultiplier(string text) => SkyDialSkin.Desktop
-        ? text.Replace("\u00C3\u2014", "\u00D7", StringComparison.Ordinal)
-        : text;
+    private static string DisplayMultiplier(string text) =>
+        text.Replace("\u00C3\u2014", "\u00D7", StringComparison.Ordinal);
 
     public void _setup_exported_nodes()
     {
@@ -268,7 +252,7 @@ public partial class MainMenu : Control
         }
         if (((quit_btn != null) && !(quit_btn.IsConnected("pressed", new Callable(this, "_open_quit_modal")))))
         {
-            quit_btn.Visible = !(OS.HasFeature("web"));
+            quit_btn.Visible = true;
             quit_btn.Pressed += _open_quit_modal;
         }
         if ((guide_card != null))
@@ -379,10 +363,11 @@ public partial class MainMenu : Control
         if ((res_opt != null))
         {
             res_opt.Clear();
-            foreach (Variant r in new GArray { "1280 Ã— 720", "1600 Ã— 900", "1920 Ã— 1080", "2560 Ã— 1440" })
+            foreach (Vector2I size in SlimeSettings.RESOLUTIONS)
             {
-                res_opt.AddItem(DisplayMultiplier(VStr(r)));
+                res_opt.AddItem($"{size.X} \u00D7 {size.Y}");
             }
+            res_opt.AllowReselect = true;
             res_opt.ItemSelected += (long _idx_l) => { int idx = (int)_idx_l; _settings.set_value("display", "resolution_index", idx); };
         }
         if ((vsync_chk != null))
@@ -481,13 +466,9 @@ public partial class MainMenu : Control
         {
             text_scale_slider.ValueChanged += (double _val_d) => { float v = (float)_val_d; _settings.set_value("accessibility", "text_scale", v); if ((text_scale_val != null)) { text_scale_val.Text = Format("%d%%", (int)(round((v * 100.0f)))); } };
         }
-        if ((night_mode_chk != null))
-        {
-            night_mode_chk.Toggled += (bool pressed) => { _settings.set_value("gameplay", "night_mode", pressed); _night_target = (pressed ? 1.0f : 0.0f); };
-        }
         if ((hud_hints_chk != null))
         {
-            hud_hints_chk.Toggled += (bool pressed) => { _settings.set_value("gameplay", "show_hud_hints", pressed); };
+            hud_hints_chk.Toggled += (bool pressed) => { _settings.set_value("gameplay", "show_area_titles", pressed); };
         }
         _setup_rebind_buttons();
     }
@@ -601,7 +582,9 @@ public partial class MainMenu : Control
     {
         for (int i = 0; i < _guide_tab_btns.Count; i++)
         {
-            _guide_tab_btns[i].Flat = ((i != idx));
+            var button = _guide_tab_btns[i];
+            button.Flat = false;
+            button.ThemeTypeVariation = i == idx ? "NotebookSelected" : "Button";
         }
         for (int i = 0; i < _guide_tab_pages.Count; i++)
         {
@@ -615,7 +598,9 @@ public partial class MainMenu : Control
         _cancel_rebind_capture();
         for (int i = 0; i < _settings_tab_btns.Count; i++)
         {
-            _settings_tab_btns[i].Flat = ((i != idx));
+            var button = _settings_tab_btns[i];
+            button.Flat = false;
+            button.ThemeTypeVariation = i == idx ? "NotebookSelected" : "Button";
         }
         for (int i = 0; i < _settings_tab_pages.Count; i++)
         {
@@ -656,13 +641,14 @@ public partial class MainMenu : Control
         var nav = layout.GetNode<VBoxContainer>("LeftMenu");
         var plate = sheet_holder.GetNode<Control>("FieldPlate");
         bool sheetOpen = _active_sheet != ActiveSheet.NONE;
-        bool desktopSettings = SkyDialSkin.Desktop && _active_sheet == ActiveSheet.SETTINGS;
+        bool desktopSettings = _active_sheet == ActiveSheet.SETTINGS;
         bool stacked = Size.X < 700f;
         bool shortPage = Size.Y < 555f;
         bool fullSheet = desktopSettings || (sheetOpen && (Size.X < 1160f || shortPage));
+        if (_fieldMarginActions != null) FitFieldMarginLayout(stacked, shortPage, sheetOpen);
         if (settings_tab_bar != null && !desktopSettings)
             settings_tab_bar.Columns = Size.X < 420f ? 2 : Size.X < 650f ? 3 : 6;
-        int inset = stacked || shortPage ? 18 : Mathf.Clamp((int)(Size.X * 0.056f), 34, 114);
+        int inset = stacked || shortPage ? 18 : Mathf.Clamp((int)(Size.X * (_titleLandscape == null ? 0.056f : 0.079f)), 34, 152);
         margin.AddThemeConstantOverride("margin_left", desktopSettings ? 14 : inset);
         margin.AddThemeConstantOverride("margin_right", desktopSettings ? 14 : stacked || shortPage ? 18 : inset / 2);
         margin.AddThemeConstantOverride("margin_top", desktopSettings ? 12 : shortPage ? 12 : 28);
@@ -675,9 +661,10 @@ public partial class MainMenu : Control
         nav.AddThemeConstantOverride("separation", shortPage ? 5 : 13);
         nav.SizeFlagsHorizontal = stacked ? SizeFlags.ExpandFill : SizeFlags.Fill;
         sheet_holder.Visible = !stacked || sheetOpen;
-        plate.Visible = !sheetOpen && !stacked;
+        plate.Visible = _titleLandscape == null && !sheetOpen && !stacked;
+        FitTitleLandscape();
         var cover = nav.GetNode<Control>("PocketMeadow");
-        cover.Visible = stacked && !sheetOpen && Size.Y >= 478f;
+        cover.Visible = _titleLandscape == null && stacked && !sheetOpen && Size.Y >= 478f;
         cover.CustomMinimumSize = new Vector2(0, Size.Y < 560f ? 116 : 155);
         var title = nav.GetNode<Label>("Lockup/GameTitle");
         var slime = nav.GetNode<Label>("Lockup/SlimeTitle");
@@ -692,11 +679,18 @@ public partial class MainMenu : Control
         var buttons = nav.GetNode<VBoxContainer>("NavButtons");
         buttons.SizeFlagsHorizontal = stacked ? SizeFlags.ShrinkCenter : SizeFlags.Fill;
         buttons.CustomMinimumSize = new Vector2(stacked ? Mathf.Min(Size.X - 36f, 300f) : 0, 0);
-        play_btn.CustomMinimumSize = new Vector2(0, shortPage ? 46 : 60);
-        guide_btn.CustomMinimumSize = new Vector2(0, shortPage ? 40 : 47);
-        settings_btn.CustomMinimumSize = guide_btn.CustomMinimumSize;
-        nav.GetNode<HBoxContainer>("NavButtons/Footer").Alignment =
-            stacked ? BoxContainer.AlignmentMode.Center : BoxContainer.AlignmentMode.Begin;
+        if (_fieldMarginActions == null)
+        {
+            play_btn.CustomMinimumSize = new Vector2(0, shortPage ? 46 : 60);
+            guide_btn.CustomMinimumSize = new Vector2(0, shortPage ? 40 : 47);
+            settings_btn.CustomMinimumSize = guide_btn.CustomMinimumSize;
+            nav.GetNode<HBoxContainer>("NavButtons/Footer").Alignment =
+                stacked ? BoxContainer.AlignmentMode.Center : BoxContainer.AlignmentMode.Begin;
+        }
+        else
+        {
+            SizeFieldMarginControls(stacked, shortPage, title, slime, sub, buttons);
+        }
         if (desktopSettings) FitDesktopSettings();
     }
 
@@ -760,132 +754,11 @@ public partial class MainMenu : Control
         _start_loading();
     }
 
-    public async void _start_loading()
-    {
-        if (SkyDialSkin.Desktop)
-        {
-            StartDesktopLoad();
-            return;
-        }
-        _is_loading = true;
-        _loading_elapsed = 0.0f;
-        _display_progress = 0.0f;
-        if ((_active_sheet != ActiveSheet.NONE))
-        {
-            _show_sheet(ActiveSheet.NONE);
-        }
-        if ((loading_overlay != null))
-        {
-            loading_overlay.Visible = true;
-        }
-        if ((loading_bar != null))
-        {
-            loading_bar.Value = 0.0f;
-        }
-        if ((loading_status_lbl != null))
-        {
-            loading_status_lbl.Text = "Loading...";
-        }
-        if ((OS.GetName() == "Android"))
-        {
-            SetProcess(false);
-            _is_loading = false;
-            if ((loading_bar != null))
-            {
-                loading_bar.Value = 12.0f;
-            }
-            if ((loading_status_lbl != null))
-            {
-                loading_status_lbl.Text = "Loading scene...";
-            }
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            GetTree().ChangeSceneToFile(game_scene_path);
-            return;
-        }
-        Error err = ResourceLoader.LoadThreadedRequest(game_scene_path);
-        if ((err != Error.Ok))
-        {
-            GetTree().ChangeSceneToFile(game_scene_path);
-            return;
-        }
-        SetProcess(true);
-    }
+    public void _start_loading() => StartDesktopLoad();
 
-    public override void _Process(double _delta_d)
+    public override void _Process(double delta)
     {
-        float delta = (float)_delta_d;
-        if (_is_loading)
-        {
-            if (SkyDialSkin.Desktop) UpdateDesktopLoad();
-            else _update_loading(delta);
-        }
-    }
-
-    public async void _update_loading(float delta)
-    {
-        _loading_elapsed += delta;
-        GArray progress_arr = new GArray();
-        ResourceLoader.ThreadLoadStatus status = ResourceLoader.LoadThreadedGetStatus(game_scene_path, progress_arr);
-        float raw_progress = 0.0f;
-        if (!((progress_arr.Count == 0)))
-        {
-            raw_progress = VFloat(progress_arr[0]);
-        }
-        float time_ratio = clampf((_loading_elapsed / maxf(min_loading_duration, 0.01f)), 0.0f, 1.0f);
-        float target_progress = 0.0f;
-        if ((status == ResourceLoader.ThreadLoadStatus.Loaded))
-        {
-            target_progress = maxf(time_ratio, 1.0f);
-        }
-        else
-        {
-            target_progress = minf(time_ratio, (0.85f + (raw_progress * 0.1f)));
-        }
-        _display_progress = move_toward(_display_progress, target_progress, (delta * 2.5f));
-        if ((loading_bar != null))
-        {
-            loading_bar.Value = (_display_progress * 100.0f);
-        }
-        if (((status == ResourceLoader.ThreadLoadStatus.Loaded) && (_loading_elapsed >= min_loading_duration)))
-        {
-            _display_progress = 1.0f;
-            if ((loading_bar != null))
-            {
-                loading_bar.Value = 100.0f;
-            }
-            if ((loading_status_lbl != null))
-            {
-                loading_status_lbl.Text = "Loading world...";
-            }
-            _is_loading = false;
-            SetProcess(false);
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            PackedScene packed_res = (ResourceLoader.LoadThreadedGet(game_scene_path) as PackedScene);
-            if ((packed_res != null))
-            {
-                GetTree().ChangeSceneToPacked(packed_res);
-            }
-            else
-            {
-                GetTree().ChangeSceneToFile(game_scene_path);
-            }
-        }
-        else if (((status == ResourceLoader.ThreadLoadStatus.Failed) || (status == ResourceLoader.ThreadLoadStatus.InvalidResource)))
-        {
-            _is_loading = false;
-            SetProcess(false);
-            GetTree().ChangeSceneToFile(game_scene_path);
-        }
-    }
-
-    public void _toggle_atmosphere()
-    {
-        _night_target = ((_night_target < 0.5f) ? 1.0f : 0.0f);
-        if ((_settings != null))
-        {
-            _settings.set_value("gameplay", "night_mode", (_night_target > 0.5f));
-        }
+        if (_is_loading) UpdateDesktopLoad();
     }
 
     public void _sync_from_settings()
@@ -900,7 +773,7 @@ public partial class MainMenu : Control
         }
         if ((res_opt != null))
         {
-            res_opt.Selected = VInt(_settings.get_value("display", "resolution_index", 2));
+            res_opt.Selected = Mathf.Clamp(VInt(_settings.get_value("display", "resolution_index", SlimeSettings.DefaultResolutionIndex)), 0, res_opt.ItemCount - 1);
         }
         if ((vsync_chk != null))
         {
@@ -1030,15 +903,9 @@ public partial class MainMenu : Control
                 text_scale_val.Text = Format("%d%%", (int)(round((ts * 100.0f))));
             }
         }
-        if ((night_mode_chk != null))
-        {
-            bool nm = VBool(_settings.get_value("gameplay", "night_mode", false));
-            night_mode_chk.SetPressedNoSignal(nm);
-            _night_target = (nm ? 1.0f : 0.0f);
-        }
         if ((hud_hints_chk != null))
         {
-            hud_hints_chk.SetPressedNoSignal(VBool(_settings.get_value("gameplay", "show_hud_hints", true)));
+            hud_hints_chk.SetPressedNoSignal(VBool(_settings.get_value("gameplay", "show_area_titles", true)));
         }
     }
 
@@ -1124,7 +991,7 @@ public partial class MainMenu : Control
                 _show_sheet(ActiveSheet.NONE);
                 GetViewport().SetInputAsHandled();
             }
-            else if (!(OS.HasFeature("web")))
+            else
             {
                 _open_quit_modal();
                 GetViewport().SetInputAsHandled();
