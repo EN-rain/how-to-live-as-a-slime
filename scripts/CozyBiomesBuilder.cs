@@ -21,14 +21,18 @@ public partial class CozyBiomesBuilder : Node3D
     public Vector3 _hot_spring_center_w = Vector3.Zero;
     public int _fire_seed_counter = 200;
 
-    public void build_all(Node terrain)
+    public void build_all(Node terrain) => BuildAllPhased(terrain, null).GetAwaiter().GetResult();
+
+    internal async Task BuildAllPhased(Node terrain, DesktopWorldBoot boot)
     {
         foreach (Node ch in GetChildren())
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             RemoveChild(ch);
             ch.QueueFree();
         }
         _steam_wisps.Clear();
+        PoolMaterials.Clear();
         _harmonized_mat_cache.Clear();
         _fire_seed_counter = 200;
         _collider_body = new StaticBody3D();
@@ -37,12 +41,17 @@ public partial class CozyBiomesBuilder : Node3D
         _collider_body.CollisionMask = (uint)(0);
         AddChild(_collider_body);
         _build_alpine_hot_springs(terrain);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         _build_mesa_oasis(terrain);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         _build_shipwreck_cove(terrain);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         _build_roadside_pois(terrain);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         var wispSet = new HashSet<Node>();
         foreach (GDict w in _steam_wisps)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             MeshInstance3D wn = VObj<MeshInstance3D>(DGet(w, "node"));
             if (wn != null) wispSet.Add(wn);
         }
@@ -58,9 +67,10 @@ public partial class CozyBiomesBuilder : Node3D
         }
         foreach (Node ch in GetChildren())
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             if (ch is Node3D biomeRoot && ch != _collider_body)
             {
-                StaticBatchUtility.MergeStaticMeshes(biomeRoot, ShouldSkipCozy);
+                await StaticBatchUtility.MergeStaticMeshesPhased(biomeRoot, ShouldSkipCozy, boot);
                 StaticBatchUtility.AttachParticleVisibilityGating(biomeRoot);
             }
         }
@@ -93,7 +103,7 @@ public partial class CozyBiomesBuilder : Node3D
             m.Position = (base_p + new Vector3(drift_x, (t * 4.4f), drift_z));
             float sc = lerpf(0.55f, 1.55f, t);
             m.Scale = new Vector3(sc, (sc * 0.65f), sc);
-            float alpha = (sin((t * PI)) * 0.24f);
+            float alpha = (sin((t * PI)) * 0.11f);
             m.SetInstanceShaderParameter(new StringName("u_alpha"), alpha);
         }
     }
@@ -220,7 +230,8 @@ public partial class CozyBiomesBuilder : Node3D
         {
             inst.Rotation = inst.Rotation with { Y = yaw };
         }
-        inst.Scale = scale_v;
+        bool isLandscapeGrass = gltf_path.StartsWith("res://assets/nature/Grass_", System.StringComparison.Ordinal);
+        inst.Scale = isLandscapeGrass ? scale_v with { Y = scale_v.Y * TerrainScene.SurfaceGrassHeightScale } : scale_v;
         bool is_clutter = _is_small_ground_clutter(gltf_path);
         bool is_flat_flagstone = ((((scale_v.Y <= 0.30f) && (col_radius <= 0.0f)) && (box_col_size == Vector3.Zero)));
         _configure_vis_recursive(inst, (is_clutter ? 95.0f : PROP_VIS_END), !(((is_clutter || is_flat_flagstone))));
@@ -286,153 +297,122 @@ public partial class CozyBiomesBuilder : Node3D
         return omni;
     }
 
-    public MeshInstance3D _add_elongated_water_body(Node3D parent, string pool_name, Vector3 center, float rx, float rz, float yaw, float seed_val, Color shallow_col, Color deep_col, Color foam_col, float flow_speed = 0.34f, Vector3 impact_world = default)
+    internal readonly List<ShaderMaterial> PoolMaterials = new();
+
+    private void AddPool(Node3D root, LandmarkWater.Basin pool, Color shallow, Color deep, Vector3 impact = default)
     {
-        int segs = 24;
-        int rings = 3;
-        SurfaceTool st = new SurfaceTool();
+        // R is the edge weight, G is *stream classification*. Alpha has no
+        // meaning in the water shader. Carry the mesh slightly under its bank;
+        // depth then resolves the contact curve, not a 24-sided outline.
+        const int sides = 56;
+        ReadOnlySpan<float> rings = [.19f, .38f, .56f, .69f, .78f, .86f, .94f, 1.02f, 1.12f];
+        using var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
-        GArray ring_verts = new GArray();
-        GArray ring_cols = new GArray();
-        GArray ring_uvs = new GArray();
-        float max_r = maxf(rx, rz);
-        for (int ri = 0; ri < (rings + 1); ri++)
+        st.SetNormal(Vector3.Up);
+        st.SetColor(new Color(1, 0, 0, 1));
+        st.SetUV(new Vector2(.5f, .5f));
+        st.AddVertex(Vector3.Zero);
+        int first = 1;
+        foreach (float r in rings)
         {
-            float rf = ((float)(ri) / (float)(rings));
-            List<Vector3> row_v = new List<Vector3>();
-            List<Color> row_c = new List<Color>();
-            List<Vector2> row_u = new List<Vector2>();
-            for (int si = 0; si < segs; si++)
+            float weight = 1f - WorldLandmarks._smoothstep(.84f, 1.12f, r);
+            st.SetColor(new Color(weight, 0, 0, 1));
+            for (int i = 0; i < sides; i++)
             {
-                float ang = (((float)(si) * TAU) / (float)(segs));
-                float kidney = (((1.0f + (0.16f * sin(((ang * 2.0f) + seed_val)))) + (0.11f * cos(((ang * 3.0f) - (seed_val * 0.8f))))) + (0.06f * sin(((ang * 4.0f) + (seed_val * 1.4f)))));
-                float bend = ((0.14f * rx) * sin((ang + seed_val)));
-                float lx = ((((cos(ang) * rx) * rf) * kidney) + (bend * rf));
-                float lz = (((sin(ang) * rz) * rf) * kidney);
-                row_v.Add(new Vector3(lx, 0.0f, lz));
-                float alpha_v = (1.0f - smoothstep_local(0.76f, 1.0f, rf));
-                row_c.Add(new Color(1.0f, 1.0f, 1.0f, alpha_v));
-                row_u.Add(new Vector2((0.5f + (0.5f * ((lx / ((max_r * 1.3f)))))), (0.5f + (0.5f * ((lz / ((max_r * 1.3f))))))));
+                float u = MathF.Cos(Mathf.Tau * i / sides) * r;
+                float v = MathF.Sin(Mathf.Tau * i / sides) * r;
+                Vector2 d = pool.Offset(u, v);
+                st.SetUV(new Vector2(.5f + .425f * u, .5f + .425f * v));
+                st.AddVertex(new Vector3(d.X, 0, d.Y));
             }
-            ring_verts.Add(Variant.From(row_v.ToArray()));
-            ring_cols.Add(Variant.From(row_c.ToArray()));
-            ring_uvs.Add(Variant.From(row_u.ToArray()));
-        }
-        for (int si = 0; si < segs; si++)
-        {
-            int s_next = (((si + 1)) % segs);
-            for (int ri = 0; ri < rings; ri++)
+            for (int i = 0; i < sides; i++)
             {
-                Vector3 v00 = VVec3(VArr(ring_verts[ri])[si]);
-                Vector3 v01 = VVec3(VArr(ring_verts[ri])[s_next]);
-                Vector3 v10 = VVec3(VArr(ring_verts[(ri + 1)])[si]);
-                Vector3 v11 = VVec3(VArr(ring_verts[(ri + 1)])[s_next]);
-                Color c00 = VColor(VArr(ring_cols[ri])[si]);
-                Color c01 = VColor(VArr(ring_cols[ri])[s_next]);
-                Color c10 = VColor(VArr(ring_cols[(ri + 1)])[si]);
-                Color c11 = VColor(VArr(ring_cols[(ri + 1)])[s_next]);
-                Vector2 u00 = VVec2(VArr(ring_uvs[ri])[si]);
-                Vector2 u01 = VVec2(VArr(ring_uvs[ri])[s_next]);
-                Vector2 u10 = VVec2(VArr(ring_uvs[(ri + 1)])[si]);
-                Vector2 u11 = VVec2(VArr(ring_uvs[(ri + 1)])[s_next]);
-                st.SetNormal(Vector3.Up);
-                st.SetColor(c00);
-                st.SetUV(u00);
-                st.AddVertex(v00);
-                st.SetNormal(Vector3.Up);
-                st.SetColor(c10);
-                st.SetUV(u10);
-                st.AddVertex(v10);
-                st.SetNormal(Vector3.Up);
-                st.SetColor(c11);
-                st.SetUV(u11);
-                st.AddVertex(v11);
-                st.SetNormal(Vector3.Up);
-                st.SetColor(c00);
-                st.SetUV(u00);
-                st.AddVertex(v00);
-                st.SetNormal(Vector3.Up);
-                st.SetColor(c11);
-                st.SetUV(u11);
-                st.AddVertex(v11);
-                st.SetNormal(Vector3.Up);
-                st.SetColor(c01);
-                st.SetUV(u01);
-                st.AddVertex(v01);
+                int a = first + i, b = first + (i + 1) % sides;
+                st.AddIndex(first == 1 ? 0 : a - sides);
+                st.AddIndex(a);
+                st.AddIndex(b);
+                if (first == 1) continue;
+                st.AddIndex(a - sides);
+                st.AddIndex(b);
+                st.AddIndex(b - sides);
             }
+            first += sides;
         }
-        MeshInstance3D mi = new MeshInstance3D();
-        mi.Name = pool_name;
-        mi.Mesh = st.Commit();
-        mi.Position = center;
-        mi.Rotation = mi.Rotation with { Y = yaw };
-        mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-        mi.VisibilityRangeEnd = (PROP_VIS_END + 60.0f);
-        mi.VisibilityRangeEndMargin = PROP_VIS_MARGIN;
-        mi.MaterialOverride = CavePropFX.make_cave_water_mat(shallow_col, deep_col, foam_col, false, impact_world, flow_speed);
-        parent.AddChild(mi);
-        return mi;
+        var water = CavePropFX.make_cave_water_mat(shallow, deep, new Color(.83f, .96f, .93f), false, impact, .33f);
+        water.SetShaderParameter("landmark_pool", true);
+        water.SetShaderParameter("caustic_strength", .67f);
+        water.SetShaderParameter("impact_radius", 2.75f);
+        PoolMaterials.Add(water);
+        root.AddChild(new MeshInstance3D {
+            Name = pool.Name, Mesh = st.Commit(), MaterialOverride = water,
+            Position = new Vector3(pool.Center.X, pool.Level, pool.Center.Y),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            VisibilityRangeEnd = PROP_VIS_END + 60f, VisibilityRangeEndMargin = PROP_VIS_MARGIN
+        });
     }
 
-    public static float smoothstep_local(float e0, float e1, float x)
+    // Core and broken spray share a lip and touchdown. Interior columns let
+    // the vertex shader flutter the sheet instead of only moving two edges.
+    internal static ArrayMesh FallMesh(Func<float, float, Vector3> point)
     {
-        float t = clampf((((x - e0)) / maxf((e1 - e0), 0.0001f)), 0.0f, 1.0f);
-        return ((t * t) * ((3.0f - (2.0f * t))));
+        const int rows = 18, cols = 8;
+        using var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+        for (int layer = 0; layer < 2; layer++)
+        {
+            int start = layer * (rows + 1) * (cols + 1);
+            st.SetColor(new Color(layer, 0, 0, 1));
+            for (int j = 0; j <= rows; j++)
+            {
+                float t = (float)j / rows;
+                Vector3 down = point(MathF.Min(1, t + .025f), 0) - point(MathF.Max(0, t - .025f), 0);
+                Vector3 across = (point(t, 1) - point(t, -1)).Normalized();
+                Vector3 normal = across.Cross(down).Normalized();
+                if (normal.Y < 0) normal = -normal;
+                st.SetNormal(normal);
+                st.SetTangent(new Plane(across, 1f));
+                for (int i = 0; i <= cols; i++)
+                {
+                    float u = (float)i / cols, side = u * 2f - 1f;
+                    float spray = layer * MathF.Sin(MathF.PI * t);
+                    st.SetUV(new Vector2(u, t));
+                    st.AddVertex(point(t, side * (.98f + .17f * spray)) + normal * (.063f * spray));
+                    if (i == 0 || j == 0) continue;
+                    int k = start + j * (cols + 1) + i;
+                    // Godot uses clockwise fronts. Match the supplied uphill
+                    // normal so the light-facing surface isn't treated as backface.
+                    st.AddIndex(k - cols - 2); st.AddIndex(k); st.AddIndex(k - cols - 1);
+                    st.AddIndex(k - cols - 2); st.AddIndex(k - 1); st.AddIndex(k);
+                }
+            }
+        }
+        return st.Commit();
     }
 
-    public void _add_waterfall_ribbon(Node3D parent, string node_name, Vector3 top_p, Vector3 bot_p, float width, Material mat)
+    private void AddCascade(Node3D root, Node terrain, string name, LandmarkWater.Spillway fall, Material rock)
     {
-        SurfaceTool st = new SurfaceTool();
-        st.Begin(Mesh.PrimitiveType.Triangles);
-        int rows = 8;
-        Vector2 dir_xz = new Vector2((bot_p.X - top_p.X), (bot_p.Z - top_p.Z));
-        if ((dir_xz.LengthSquared() < 0.001f))
+        var sheet = CavePropFX.make_cave_water_mat(new Color(.12f,.60f,.66f), new Color(.055f,.27f,.34f),
+            new Color(.86f,.96f,.94f), true, fall.Point(.88f, 0), .93f);
+        sheet.SetShaderParameter("landmark_pool", true);
+        var anchor = fall.Point(.5f, 0);
+        root.AddChild(new MeshInstance3D {
+            Name = name, Mesh = FallMesh((t, side) => fall.Point(t, side) - anchor),
+            Position = anchor, MaterialOverride = sheet,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off, VisibilityRangeEnd = PROP_VIS_END
+        });
+
+        // Offset groups rather than a continuous stone ring; the slime still
+        // has wide, open beach approaches to either side of the pools.
+        int seed = fall.Start < 0 ? 613 : 631;
+        foreach (var (t, side, size) in new[] { (.30f, -1.65f, .81f), (.48f, 1.89f, .91f),
+                     (.64f, -1.73f, .69f), (.75f, 1.7f, .52f), (.78f, -2.27f, .40f) })
         {
-            dir_xz = new Vector2(0.0f, 1.0f);
+            var p = fall.Point(t, side);
+            p.Y = terrain is TerrainScene scene ? scene.sample_surface_exact(p.X, p.Z).W : _sample_h(terrain, p.X, p.Z);
+            p.Y -= size * .24f;
+            _spawn_gltf(root, "res://assets/nature/Rock_Medium_" + (seed % 3 + 1) + ".gltf",
+                p, seed++ * 1.67f, new Vector3(size, size * .87f, size * 1.17f), 0, 0, Vector3.Zero, rock);
         }
-        dir_xz = dir_xz.Normalized();
-        Vector3 side_v = (new Vector3(-dir_xz.Y, 0.0f, dir_xz.X) * ((width * 0.5f)));
-        for (int r = 0; r < rows; r++)
-        {
-            float t0 = ((float)(r) / (float)(rows));
-            float t1 = ((float)((r + 1)) / (float)(rows));
-            Vector3 p0 = (top_p.Lerp(bot_p, t0) + new Vector3(0.0f, (sin((t0 * PI)) * 0.68f), 0.0f));
-            Vector3 p1 = (top_p.Lerp(bot_p, t1) + new Vector3(0.0f, (sin((t1 * PI)) * 0.68f), 0.0f));
-            Vector3 n = new Vector3(dir_xz.X, 0.35f, dir_xz.Y).Normalized();
-            float a0 = clampf((sin((t0 * PI)) * 1.15f), 0.15f, 1.0f);
-            float a1 = clampf((sin((t1 * PI)) * 1.15f), 0.15f, 1.0f);
-            st.SetNormal(n);
-            st.SetColor(new Color(1, 1, 1, a0));
-            st.SetUV(new Vector2(0.0f, t0));
-            st.AddVertex((p0 - side_v));
-            st.SetNormal(n);
-            st.SetColor(new Color(1, 1, 1, a1));
-            st.SetUV(new Vector2(0.0f, t1));
-            st.AddVertex((p1 - side_v));
-            st.SetNormal(n);
-            st.SetColor(new Color(1, 1, 1, a1));
-            st.SetUV(new Vector2(1.0f, t1));
-            st.AddVertex((p1 + side_v));
-            st.SetNormal(n);
-            st.SetColor(new Color(1, 1, 1, a0));
-            st.SetUV(new Vector2(0.0f, t0));
-            st.AddVertex((p0 - side_v));
-            st.SetNormal(n);
-            st.SetColor(new Color(1, 1, 1, a1));
-            st.SetUV(new Vector2(1.0f, t1));
-            st.AddVertex((p1 + side_v));
-            st.SetNormal(n);
-            st.SetColor(new Color(1, 1, 1, a0));
-            st.SetUV(new Vector2(1.0f, t0));
-            st.AddVertex((p0 + side_v));
-        }
-        MeshInstance3D mi = new MeshInstance3D();
-        mi.Name = node_name;
-        mi.Mesh = st.Commit();
-        mi.MaterialOverride = mat;
-        mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-        mi.VisibilityRangeEnd = PROP_VIS_END;
-        parent.AddChild(mi);
     }
 
     public void _add_real_campfire(Node3D parent, Node terrain, Vector2 center_xz, int seed_val, Material stone_mat = null)
@@ -493,18 +473,15 @@ public partial class CozyBiomesBuilder : Node3D
         float cy = _sample_h(terrain, c2.X, c2.Y);
         _hot_spring_center_w = new Vector3(c2.X, cy, c2.Y);
         ShaderMaterial rock_mat = CavePropFX.make_rock_shader_mat(new GDict { { "warm_tint", new Color(0.60f, 0.60f, 0.56f) }, { "cool_tint", new Color(0.36f, 0.40f, 0.46f) }, { "moss_tint", new Color(0.22f, 0.46f, 0.18f) }, { "meadow_blend", 0.0f } });
-        Vector2 upper_xz = (c2 + new Vector2(-9.2f, -9.2f));
-        float upper_y = maxf((_sample_h(terrain, upper_xz.X, upper_xz.Y) + 0.44f), 75.64f);
-        _add_elongated_water_body(root, "UpperSourcePool", new Vector3(upper_xz.X, upper_y, upper_xz.Y), 3.6f, 2.5f, -0.78f, 1.2f, new Color(0.26f, 0.80f, 0.84f), new Color(0.06f, 0.34f, 0.42f), new Color(0.90f, 0.98f, 1.0f), 0.42f);
-        float main_pool_y = maxf((cy + 0.50f), 72.82f);
-        Vector3 main_impact = new Vector3((c2.X - 3.6f), main_pool_y, (c2.Y - 3.6f));
-        _add_elongated_water_body(root, "MainThermalPool", new Vector3(c2.X, main_pool_y, c2.Y), 6.8f, 4.4f, -0.76f, 2.4f, new Color(0.20f, 0.76f, 0.80f), new Color(0.04f, 0.30f, 0.38f), new Color(0.86f, 0.96f, 1.0f), 0.32f, main_impact);
-        ShaderMaterial wf_mat = CavePropFX.make_cave_water_mat(new Color(0.26f, 0.82f, 0.88f), new Color(0.08f, 0.42f, 0.52f), new Color(0.92f, 0.98f, 1.0f), true, main_impact, 0.92f);
-        _add_waterfall_ribbon(root, "SpringWaterfall", new Vector3((upper_xz.X + 2.1f), (upper_y + 0.14f), (upper_xz.Y + 2.1f)), main_impact, 2.2f, wf_mat);
-        Vector2 lower_xz = (c2 + new Vector2(8.6f, 8.6f));
-        float lower_y = maxf((_sample_h(terrain, lower_xz.X, lower_xz.Y) + 0.44f), 70.44f);
-        _add_elongated_water_body(root, "LowerRunoffPool", new Vector3(lower_xz.X, lower_y, lower_xz.Y), 4.2f, 2.9f, -0.72f, 3.8f, new Color(0.22f, 0.74f, 0.78f), new Color(0.05f, 0.32f, 0.38f), new Color(0.84f, 0.94f, 0.98f), 0.28f);
-        _add_waterfall_ribbon(root, "SpilloverCascade", new Vector3((c2.X + 4.1f), (main_pool_y + 0.10f), (c2.Y + 4.1f)), new Vector3((lower_xz.X - 1.8f), lower_y, (lower_xz.Y - 1.8f)), 1.8f, wf_mat);
+        Vector2 upper_xz = LandmarkWater.Source.Center;
+        Vector2 lower_xz = LandmarkWater.Runoff.Center;
+        AddPool(root, LandmarkWater.Source, new Color(.21f,.75f,.73f), new Color(.04f,.33f,.37f));
+        AddPool(root, LandmarkWater.Thermal, new Color(.15f,.68f,.70f), new Color(.025f,.24f,.32f),
+            LandmarkWater.UpperFall.Point(.88f, 0));
+        AddPool(root, LandmarkWater.Runoff, new Color(.18f,.67f,.71f), new Color(.035f,.29f,.38f),
+            LandmarkWater.LowerFall.Point(.88f, 0));
+        AddCascade(root, terrain, "SpringWaterfall", LandmarkWater.UpperFall, rock_mat);
+        AddCascade(root, terrain, "SpilloverCascade", LandmarkWater.LowerFall, rock_mat);
         GArray cliff_specs = new GArray { new GArray { new Vector2(-15.5f, -14.5f), new Vector3(5.2f, 5.2f, 4.4f) }, new GArray { new Vector2(-9.0f, -16.0f), new Vector3(4.6f, 4.4f, 3.8f) }, new GArray { new Vector2(-16.5f, -7.0f), new Vector3(4.2f, 3.8f, 3.4f) }, new GArray { new Vector2(-13.5f, 1.8f), new Vector3(3.4f, 2.8f, 2.9f) }, new GArray { new Vector2(-2.0f, -14.5f), new Vector3(4.0f, 3.4f, 3.2f) }, new GArray { new Vector2(-21.0f, -19.0f), new Vector3(5.8f, 5.8f, 4.8f) }, new GArray { new Vector2(-24.5f, -9.5f), new Vector3(5.0f, 4.6f, 4.0f) }, new GArray { new Vector2(5.5f, -17.5f), new Vector3(4.8f, 4.2f, 3.8f) } };
         for (int ci = 0; ci < cliff_specs.Count; ci++)
         {
@@ -514,12 +491,12 @@ public partial class CozyBiomesBuilder : Node3D
             float cz = (c2.Y + coff.Y);
             CavePropFX.spawn_fractured_boulder(root, new Vector3(cx, (_sample_h(terrain, cx, cz) + (cr.Y * 0.16f)), cz), cr, rock_mat, (10 + ci), true);
         }
-        GArray rock_clusters = new GArray { new GArray { new Vector2(-6.6f, -4.8f), 1.35f, 0.4f }, new GArray { new Vector2(-4.8f, 4.2f), 1.45f, 1.2f }, new GArray { new Vector2(0.4f, 6.2f), 1.20f, 2.1f }, new GArray { new Vector2(3.8f, -5.8f), 1.30f, 2.8f }, new GArray { new Vector2(11.8f, 5.2f), 1.15f, 0.9f }, new GArray { new Vector2(4.4f, 11.4f), 1.10f, 1.7f }, new GArray { new Vector2(-10.2f, -12.4f), 1.55f, 2.4f }, new GArray { new Vector2(-18.0f, 4.5f), 1.75f, 0.7f } };
+        GArray rock_clusters = new GArray { new GArray { new Vector2(-7.5f, -3.2f), .95f, 0.4f }, new GArray { new Vector2(-4.8f, 4.2f), 1.45f, 1.2f }, new GArray { new Vector2(0.4f, 6.2f), 1.20f, 2.1f }, new GArray { new Vector2(3.8f, -5.8f), 1.30f, 2.8f }, new GArray { new Vector2(11.8f, 5.2f), 1.15f, 0.9f }, new GArray { new Vector2(4.4f, 11.4f), 1.10f, 1.7f }, new GArray { new Vector2(-10.2f, -12.4f), 1.55f, 2.4f }, new GArray { new Vector2(-18.0f, 4.5f), 1.75f, 0.7f } };
         for (int rci = 0; rci < rock_clusters.Count; rci++)
         {
             _spawn_rock_cluster_with_scree(root, terrain, (c2 + (VVec2(VArr(rock_clusters[rci])[0]))), VFloat(VArr(rock_clusters[rci])[1]), VFloat(VArr(rock_clusters[rci])[2]), (200 + rci), rock_mat);
         }
-        Vector2 dock_xz = (c2 + new Vector2(9.2f, -4.8f));
+        Vector2 dock_xz = (c2 + new Vector2(5.62f, -3.54f));
         float dock_y = _sample_h(terrain, dock_xz.X, dock_xz.Y);
         float dock_yaw = atan2((-dock_xz.X + c2.X), (-dock_xz.Y + c2.Y));
         Basis dock_b = new Basis(Vector3.Up, dock_yaw);
@@ -588,7 +565,9 @@ void fragment() {
             w_mi.MaterialOverride = wmat;
             w_mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
             w_mi.VisibilityRangeEnd = 115.0f;
-            Vector3 base_p = new Vector3(sc_xz.X, (_sample_h(terrain, sc_xz.X, sc_xz.Y) + 0.55f), sc_xz.Y);
+            float surface = wi % 5 == 0 ? LandmarkWater.Source.Level :
+                wi % 5 == 4 ? LandmarkWater.Runoff.Level : LandmarkWater.Thermal.Level;
+            Vector3 base_p = new Vector3(sc_xz.X, surface + .06f, sc_xz.Y);
             w_mi.Position = base_p;
             w_mi.SetInstanceShaderParameter(new StringName("u_alpha"), 0.18f);
             root.AddChild(w_mi);
@@ -603,13 +582,8 @@ void fragment() {
         AddChild(root);
         Vector2 c2 = WorldLandmarks.MESA_OASIS_CENTER;
         ShaderMaterial sand_rock_mat = CavePropFX.make_rock_shader_mat(new GDict { { "warm_tint", new Color(0.76f, 0.44f, 0.24f) }, { "cool_tint", new Color(0.48f, 0.26f, 0.14f) }, { "moss_tint", new Color(0.64f, 0.48f, 0.28f) }, { "meadow_blend", 0.0f } });
-        Vector2 wadi_a = (c2 + new Vector2(-4.8f, 2.2f));
-        Vector2 wadi_b = (c2 + new Vector2(5.2f, -4.6f));
-        float wy_a = maxf((_sample_h(terrain, wadi_a.X, wadi_a.Y) + 0.64f), 45.18f);
-        float wy_b = maxf((_sample_h(terrain, wadi_b.X, wadi_b.Y) + 0.64f), 45.18f);
-        float wadi_yaw = atan2(0.80f, -0.60f);
-        _add_elongated_water_body(root, "OasisWadiWest", new Vector3(wadi_a.X, wy_a, wadi_a.Y), 7.8f, 4.6f, wadi_yaw, 3.1f, new Color(0.14f, 0.70f, 0.66f), new Color(0.02f, 0.24f, 0.30f), new Color(0.86f, 0.96f, 0.90f), 0.24f);
-        _add_elongated_water_body(root, "OasisWadiEast", new Vector3(wadi_b.X, wy_b, wadi_b.Y), 7.4f, 4.3f, (wadi_yaw + 0.18f), 4.7f, new Color(0.14f, 0.70f, 0.66f), new Color(0.02f, 0.24f, 0.30f), new Color(0.86f, 0.96f, 0.90f), 0.24f);
+        AddPool(root, LandmarkWater.West, new Color(.12f,.65f,.54f), new Color(.02f,.26f,.26f));
+        AddPool(root, LandmarkWater.East, new Color(.13f,.67f,.56f), new Color(.02f,.28f,.27f));
         GArray cliff_specs = new GArray { new GArray { new Vector2(-25.0f, -7.5f), new Vector3(7.5f, 5.2f, 6.2f) }, new GArray { new Vector2(-19.0f, -16.0f), new Vector3(8.2f, 6.8f, 6.4f) }, new GArray { new Vector2(-11.0f, -20.5f), new Vector3(7.8f, 6.0f, 5.8f) }, new GArray { new Vector2(-2.0f, -21.5f), new Vector3(8.4f, 7.2f, 6.2f) }, new GArray { new Vector2(7.5f, -19.0f), new Vector3(7.2f, 5.6f, 5.6f) }, new GArray { new Vector2(15.5f, -13.5f), new Vector3(6.4f, 4.4f, 5.0f) }, new GArray { new Vector2(-27.0f, 2.0f), new Vector3(5.8f, 3.8f, 4.8f) }, new GArray { new Vector2(-14.0f, -29.0f), new Vector3(8.0f, 7.4f, 6.4f) }, new GArray { new Vector2(2.0f, -30.5f), new Vector3(7.8f, 7.0f, 6.0f) }, new GArray { new Vector2(14.5f, -26.0f), new Vector3(6.8f, 5.4f, 5.4f) } };
         for (int ci = 0; ci < cliff_specs.Count; ci++)
         {
@@ -694,19 +668,15 @@ void fragment() {
         Vector2 tang = new Vector2(-sin(theta), cos(theta));
         Vector2 outw = new Vector2(cos(theta), sin(theta));
         ShaderMaterial coast_rock_mat = CavePropFX.make_rock_shader_mat(new GDict { { "warm_tint", new Color(0.54f, 0.54f, 0.52f) }, { "cool_tint", new Color(0.30f, 0.34f, 0.40f) }, { "moss_tint", new Color(0.20f, 0.42f, 0.22f) }, { "meadow_blend", 0.0f } });
-        GArray prom_specs = new GArray { new GArray { -19.5f, -13.5f, new Vector3(5.4f, 5.2f, 4.4f) }, new GArray { -14.0f, -9.0f, new Vector3(4.6f, 4.2f, 3.8f) }, new GArray { -16.5f, -2.5f, new Vector3(3.8f, 3.4f, 3.2f) }, new GArray { -12.0f, 3.0f, new Vector3(3.2f, 2.4f, 2.8f) }, new GArray { -25.0f, -10.5f, new Vector3(4.8f, 4.4f, 4.0f) }, new GArray { -27.5f, -3.5f, new Vector3(3.8f, 3.0f, 3.2f) }, new GArray { -8.5f, -14.5f, new Vector3(4.2f, 3.6f, 3.4f) } };
+        GArray prom_specs = new GArray { new GArray { -19.5f, -13.5f, new Vector3(5.4f, 5.2f, 4.4f) }, new GArray { -14.0f, -9.0f, new Vector3(4.6f, 4.2f, 3.8f) }, new GArray { -16.5f, -2.5f, new Vector3(3.8f, 3.4f, 3.2f) }, new GArray { -15.25f, 3.7f, new Vector3(2.15f, 1.8f, 1.87f) }, new GArray { -25.0f, -10.5f, new Vector3(4.8f, 4.4f, 4.0f) }, new GArray { -27.5f, -3.5f, new Vector3(3.8f, 3.0f, 3.2f) }, new GArray { -8.5f, -14.5f, new Vector3(4.2f, 3.6f, 3.4f) } };
         for (int pi = 0; pi < prom_specs.Count; pi++)
         {
             Vector2 pxz = ((cove_xz + (tang * VFloat(VArr(prom_specs[pi])[0]))) + (outw * VFloat(VArr(prom_specs[pi])[1])));
             Vector3 cr = VVec3(VArr(prom_specs[pi])[2]);
             CavePropFX.spawn_fractured_boulder(root, new Vector3(pxz.X, (_sample_h(terrain, pxz.X, pxz.Y) + (cr.Y * 0.24f)), pxz.Y), cr, coast_rock_mat, (160 + pi), true);
         }
-        Vector2 tide_a = ((cove_xz - (tang * 11.2f)) + (outw * 2.4f));
-        Vector2 tide_b = ((cove_xz - (tang * 6.8f)) + (outw * 3.8f));
-        float ty_a = clampf((_sample_h(terrain, tide_a.X, tide_a.Y) + 0.18f), 0.24f, 0.36f);
-        float ty_b = clampf((_sample_h(terrain, tide_b.X, tide_b.Y) + 0.18f), 0.24f, 0.36f);
-        _add_elongated_water_body(root, "TidePool_0", new Vector3(tide_a.X, ty_a, tide_a.Y), 3.6f, 2.3f, (theta + 0.35f), 2.3f, new Color(0.14f, 0.68f, 0.78f), new Color(0.03f, 0.24f, 0.36f), new Color(0.86f, 0.96f, 1.0f), 0.26f);
-        _add_elongated_water_body(root, "TidePool_1", new Vector3(tide_b.X, ty_b, tide_b.Y), 2.8f, 1.9f, (theta - 0.45f), 4.1f, new Color(0.14f, 0.68f, 0.78f), new Color(0.03f, 0.24f, 0.36f), new Color(0.86f, 0.96f, 1.0f), 0.26f);
+        // The ocean now fills the sculpted intertidal shelves at sea level.
+        // Do not double-draw cave water over it or obstruct the player's wake.
         GArray shelf_clusters = new GArray { new GArray { -15.2f, 1.0f, 1.25f, 0.4f }, new GArray { -10.0f, 6.0f, 1.10f, 1.6f }, new GArray { -4.4f, 0.6f, 0.95f, 2.5f }, new GArray { -2.4f, 6.4f, 1.05f, 0.9f }, new GArray { -16.5f, 5.8f, 1.35f, 2.1f } };
         for (int si = 0; si < shelf_clusters.Count; si++)
         {

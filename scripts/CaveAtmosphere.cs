@@ -206,7 +206,6 @@ public partial class CaveAtmosphere : Node
             return;
         }
         Vector3 cl = CaveLayout.to_local(cam_pos);
-        float d_void = 10.0f;
         float target_cave = 0.0f;
         float target_grotto = 0.0f;
         float target_alpine = 0.0f;
@@ -216,17 +215,24 @@ public partial class CaveAtmosphere : Node
         if ((cam_moved || (_cave_factor < 0.0f)))
         {
             _last_cam_pos = cam_pos;
-            CaveSDF sdf = CaveSystem.get_sdf();
-            d_void = sdf.eval_cave_void_smooth(cl.X, cl.Y, cl.Z);
-            float in_void = (1.0f - smoothstep(-0.5f, 4.2f, d_void));
             float past_mouth = smoothstep(0.0f, 22.0f, cl.Z);
             float under_rim = (1.0f - smoothstep(47.5f, 56.0f, cl.Y));
-            target_cave = clampf(((in_void * past_mouth) * under_rim), 0.0f, 1.0f);
-            float dist_to_grotto_x = (smoothstep(-40.0f, -14.0f, cl.X) * smoothstep(68.0f, 88.0f, cl.Z));
-            float in_geode = (((1.0f - smoothstep(6.0f, 14.0f, new Vector2((cl.X - 2.0f), (cl.Z - 56.0f)).Length()))) * smoothstep(32.0f, 12.0f, cl.Y));
-            float in_east_descent = ((smoothstep(4.0f, 12.0f, cl.X) * smoothstep(40.0f, 52.0f, cl.Z)) * smoothstep(26.0f, 12.0f, cl.Y));
-            float sanctum_atten = (1.0f - (smoothstep(-140.0f, -175.0f, cl.X) * 0.65f));
-            target_grotto = clampf(((maxf(maxf(dist_to_grotto_x, in_geode), in_east_descent) * target_cave) * sanctum_atten), 0.0f, 1.0f);
+            // Both are exact gates in the original blend. In open country the
+            // main cave's chambers and tunnels cannot affect this camera sample.
+            if (past_mouth > 0.0f && under_rim > 0.0f)
+            {
+                float d_void = CaveSystem.get_sdf().eval_cave_void_smooth(cl.X, cl.Y, cl.Z);
+                float in_void = (1.0f - smoothstep(-0.5f, 4.2f, d_void));
+                target_cave = clampf(((in_void * past_mouth) * under_rim), 0.0f, 1.0f);
+            }
+            if (target_cave > 0.0f)
+            {
+                float dist_to_grotto_x = (smoothstep(-40.0f, -14.0f, cl.X) * smoothstep(68.0f, 88.0f, cl.Z));
+                float in_geode = (((1.0f - smoothstep(6.0f, 14.0f, new Vector2((cl.X - 2.0f), (cl.Z - 56.0f)).Length()))) * smoothstep(32.0f, 12.0f, cl.Y));
+                float in_east_descent = ((smoothstep(4.0f, 12.0f, cl.X) * smoothstep(40.0f, 52.0f, cl.Z)) * smoothstep(26.0f, 12.0f, cl.Y));
+                float sanctum_atten = (1.0f - (smoothstep(-140.0f, -175.0f, cl.X) * 0.65f));
+                target_grotto = clampf(((maxf(maxf(dist_to_grotto_x, in_geode), in_east_descent) * target_cave) * sanctum_atten), 0.0f, 1.0f);
+            }
             float extra_cf = WorldLandmarks.eval_underground_atmosphere(cam_pos);
             _extra_cave_factor = extra_cf;
             _in_extra_cave = (extra_cf > 0.15f);

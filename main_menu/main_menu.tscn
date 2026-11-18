@@ -6,13 +6,31 @@
 [ext_resource type="FontFile" path="res://assets/fonts/FredokaOne-Regular.ttf" id="3_display"]
 [ext_resource type="Texture2D" path="res://main_menu/art/meadow.webp" id="4_plate"]
 [ext_resource type="Theme" path="res://main_menu/meadow_actions.tres" id="5_actions"]
+[ext_resource type="Texture2D" path="res://main_menu/art/meadow_trail_poster.webp" id="6_trail_poster"]
+[ext_resource type="VideoStream" path="res://main_menu/art/meadow_matinee.ogv" id="7_trail_video"]
+[ext_resource type="Shader" path="res://main_menu/art/title_scrim.gdshader" id="8_title_scrim"]
+[ext_resource type="Script" path="res://main_menu/LoadingScenery.cs" id="9_scenery"]
+
+[sub_resource type="Gradient" id="Gradient_loading_paper"]
+offsets = PackedFloat32Array(0, 0.25, 0.72, 1)
+colors = PackedColorArray(0.02, 0.08, 0.1, 0, 0.02, 0.08, 0.1, 0.14, 0.02, 0.08, 0.1, 0.73, 0.02, 0.08, 0.1, 0.91)
+
+[sub_resource type="GradientTexture2D" id="GradientTexture2D_loading_paper"]
+gradient = SubResource("Gradient_loading_paper")
+width = 4
+height = 512
+fill_from = Vector2(0, 0.5)
+fill_to = Vector2(0, 1)
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_title_scrim"]
+shader = ExtResource("8_title_scrim")
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_pocket"]
 atlas = ExtResource("4_plate")
 region = Rect2(150, 240, 1020, 610)
 filter_clip = true
 
-[node name="MainMenu" type="Control" node_paths=PackedStringArray("play_btn", "guide_btn", "settings_btn", "credits_btn", "quit_btn", "sheet_holder", "guide_card", "settings_card", "credits_card", "guide_tab_bar", "guide_pages_container", "controls_binding_grid", "gate_width_slider", "gate_width_val_lbl", "gate_status_lbl", "settings_tab_bar", "settings_pages_container", "settings_reset_btn", "win_mode_opt", "res_opt", "vsync_chk", "fps_opt", "ui_scale_slider", "ui_scale_val", "preset_opt", "msaa_opt", "shadow_opt", "grass_slider", "grass_val", "jiggle_slider", "jiggle_val", "master_vol_slider", "master_vol_val", "music_vol_slider", "music_vol_val", "sfx_vol_slider", "sfx_vol_val", "ui_vol_slider", "ui_vol_val", "mute_unfocused_chk", "sens_slider", "sens_val", "zoom_slider", "zoom_val", "invert_y_chk", "rebind_container", "reduce_motion_chk", "high_contrast_chk", "text_scale_slider", "text_scale_val", "night_mode_chk", "hud_hints_chk", "quit_modal_bg", "quit_stay_btn", "quit_confirm_btn", "loading_overlay", "loading_bar", "loading_status_lbl")]
+[node name="MainMenu" type="Control" node_paths=PackedStringArray("play_btn", "guide_btn", "settings_btn", "credits_btn", "quit_btn", "sheet_holder", "guide_card", "settings_card", "credits_card", "guide_tab_bar", "guide_pages_container", "controls_binding_grid", "gate_width_slider", "gate_width_val_lbl", "gate_status_lbl", "settings_tab_bar", "settings_pages_container", "settings_reset_btn", "win_mode_opt", "res_opt", "vsync_chk", "fps_opt", "ui_scale_slider", "ui_scale_val", "preset_opt", "msaa_opt", "shadow_opt", "grass_slider", "grass_val", "jiggle_slider", "jiggle_val", "master_vol_slider", "master_vol_val", "music_vol_slider", "music_vol_val", "sfx_vol_slider", "sfx_vol_val", "ui_vol_slider", "ui_vol_val", "mute_unfocused_chk", "sens_slider", "sens_val", "zoom_slider", "zoom_val", "invert_y_chk", "rebind_container", "reduce_motion_chk", "high_contrast_chk", "text_scale_slider", "text_scale_val", "hud_hints_chk", "quit_modal_bg", "quit_stay_btn", "quit_confirm_btn", "loading_overlay", "loading_bar", "loading_status_lbl")]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0
@@ -74,7 +92,6 @@ reduce_motion_chk = NodePath("MainMargin/MainLayout/SheetHolder/SettingsCard/VBo
 high_contrast_chk = NodePath("MainMargin/MainLayout/SheetHolder/SettingsCard/VBox/Scroll/Pages/AccessibilityTab/HighContrastChk")
 text_scale_slider = NodePath("MainMargin/MainLayout/SheetHolder/SettingsCard/VBox/Scroll/Pages/AccessibilityTab/TextScaleRow/TextScaleSlider")
 text_scale_val = NodePath("MainMargin/MainLayout/SheetHolder/SettingsCard/VBox/Scroll/Pages/AccessibilityTab/TextScaleRow/TextScaleVal")
-night_mode_chk = NodePath("MainMargin/MainLayout/SheetHolder/SettingsCard/VBox/Scroll/Pages/GameplayTab/NightModeChk")
 hud_hints_chk = NodePath("MainMargin/MainLayout/SheetHolder/SettingsCard/VBox/Scroll/Pages/GameplayTab/HudHintsChk")
 quit_modal_bg = NodePath("QuitModalOverlay")
 quit_stay_btn = NodePath("QuitModalOverlay/Center/Card/VBox/ButtonRow/CancelButton")
@@ -89,6 +106,49 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 color = Color(0.964706, 0.952941, 0.874510, 1)
+
+[node name="TitleLandscape" type="Control" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+clip_contents = true
+
+[node name="Poster" type="TextureRect" parent="TitleLandscape"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = ExtResource("6_trail_poster")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="TrailMotion" type="VideoStreamPlayer" parent="TitleLandscape"]
+visible = false
+layout_mode = 0
+offset_right = 1280.0
+offset_bottom = 720.0
+mouse_filter = 2
+stream = ExtResource("7_trail_video")
+volume_db = -80.0
+expand = true
+loop = true
+
+[node name="ReadabilityShade" type="ColorRect" parent="TitleLandscape"]
+material = SubResource("ShaderMaterial_title_scrim")
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
 
 [node name="MainMargin" type="MarginContainer" parent="."]
 layout_mode = 1
@@ -194,6 +254,7 @@ layout_mode = 2
 size_flags_horizontal = 3
 
 [node name="FieldPlate" type="TextureRect" parent="MainMargin/MainLayout/SheetHolder"]
+visible = false
 layout_mode = 1
 anchor_right = 1.0
 anchor_bottom = 1.0
@@ -783,13 +844,9 @@ visible = false
 layout_mode = 2
 theme_override_constants/separation = 10
 
-[node name="NightModeChk" type="CheckButton" parent="MainMargin/MainLayout/SheetHolder/SettingsCard/VBox/Scroll/Pages/GameplayTab"]
-layout_mode = 2
-text = "Night Mode Environment"
-
 [node name="HudHintsChk" type="CheckButton" parent="MainMargin/MainLayout/SheetHolder/SettingsCard/VBox/Scroll/Pages/GameplayTab"]
 layout_mode = 2
-text = "Show HUD Controls Overlay"
+text = "Show Area Entry Titles"
 
 [node name="BottomRow" type="HBoxContainer" parent="MainMargin/MainLayout/SheetHolder/SettingsCard/VBox"]
 layout_mode = 2
@@ -901,16 +958,63 @@ grow_horizontal = 2
 grow_vertical = 2
 color = Color(0.12, 0.12, 0.12, 1)
 
-[node name="Center" type="CenterContainer" parent="LoadingOverlay"]
+[node name="Scenery" type="Control" parent="LoadingOverlay"]
+process_mode = 3
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
+mouse_filter = 2
+clip_contents = true
+script = ExtResource("9_scenery")
+
+[node name="Current" type="TextureRect" parent="LoadingOverlay/Scenery"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = ExtResource("6_trail_poster")
+expand_mode = 1
+stretch_mode = 6
+
+[node name="Incoming" type="TextureRect" parent="LoadingOverlay/Scenery"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+self_modulate = Color(1, 1, 1, 0)
+expand_mode = 1
+stretch_mode = 6
+
+[node name="SkyDialLoadPaper" type="TextureRect" parent="LoadingOverlay"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+texture = SubResource("GradientTexture2D_loading_paper")
+expand_mode = 1
+
+[node name="Center" type="CenterContainer" parent="LoadingOverlay"]
+layout_mode = 1
+anchor_top = 0.72
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
 
 [node name="VBox" type="VBoxContainer" parent="LoadingOverlay/Center"]
-custom_minimum_size = Vector2(300, 0)
+custom_minimum_size = Vector2(540, 0)
 layout_mode = 2
 theme_override_constants/separation = 12
 
@@ -918,7 +1022,10 @@ theme_override_constants/separation = 12
 layout_mode = 2
 text = "Loading world..."
 horizontal_alignment = 1
+autowrap_mode = 2
 
 [node name="ProgressBar" type="ProgressBar" parent="LoadingOverlay/Center/VBox"]
-custom_minimum_size = Vector2(300, 24)
+custom_minimum_size = Vector2(320, 7)
 layout_mode = 2
+size_flags_horizontal = 4
+show_percentage = false

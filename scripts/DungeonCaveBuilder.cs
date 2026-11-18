@@ -671,7 +671,7 @@ public partial class DungeonCaveBuilder : Node3D
         }
         Vector2 bmin = new Vector2((CX - 25.0f), 270.0f);
         Vector2 bmax = new Vector2((CX + 25.0f), 338.0f);
-        Vector3 v_spawn = new Vector3(CX, UPPER_Y, 280.0f);
+        Vector3 v_spawn = DefaultVestibuleArrival;
         Vector3 s_center = new Vector3(CX, SANCTUM_Y, 184.0f);
         foreach (GDict rm in best_rooms)
         {
@@ -683,7 +683,10 @@ public partial class DungeonCaveBuilder : Node3D
             bmax.Y = maxf(bmax.Y, ((c.Y + h.Y) + 4.0f));
             if ((str(rm["theme"]) == "vestibule"))
             {
-                v_spawn = new Vector3(c.X, VFloat(rm["floor_y"]), c.Y);
+                // The center is occupied by the 5.6 m dais and table. Stay on
+                // the open inbound aisle, with the doorway behind the camera.
+                Vector2 lane = c - VVec2(rm["entry_dir"]) * (h.Y * .60f);
+                v_spawn = new Vector3(lane.X, VFloat(rm["floor_y"]), lane.Y);
             }
             else if ((str(rm["theme"]) == "sanctum"))
             {
@@ -699,6 +702,8 @@ public partial class DungeonCaveBuilder : Node3D
         WorldLandmarks.skel_dungeon_sanctum_center = s_center;
         return new GDict { { "rooms", ToGArray(best_rooms) }, { "corridors", ToGArray(best_corridors) } };
     }
+
+    internal static Vector3 DefaultVestibuleArrival => new(CX, UPPER_Y, 280.0f + 12.6f * .60f);
 
     public MeshInstance3D _box_mesh(Node3D parent, Vector3 pos, Vector3 size, Material mat, Vector3 rot_deg = default, bool cast_shadow = true)
     {
@@ -999,18 +1004,30 @@ public partial class DungeonCaveBuilder : Node3D
     public void _build_barrow_hillside_portal()
     {
         _col_box(this, new Vector3(CX, (EXT_Y - 0.35f), 332.5f), new Vector3(15.0f, 0.70f, 15.0f), LAYER_TERRAIN, Vector3.Zero, "RavineThresholdDeck");
-        _box_mesh(this, new Vector3(CX, (EXT_Y - 0.43f), 332.5f), new Vector3(14.8f, 0.70f, 14.8f), _crypt_floor_mat, Vector3.Zero, false);
-        int tile_idx = 0;
-        foreach (Variant _it7 in new GArray { 326.5f, 332.0f, 337.5f, 343.0f })
+        // Stay on the flat part of the ravine (|x - CX| <= 7.2, z <= 338).
+        // Beyond it the rising path used to slice the last row into tiny islands.
+        const float startZ = 325f, rowDepth = 4.25f, tileWidth = 4.6f;
+        const float slabSize = 4f; // Both flagstone assets span [-2, 2] in X and Z.
+        // The cutout follows the subdivided terrain edge (z=324.74 at runtime),
+        // not the collision deck's z=325. Carry only the visible stone over it.
+        const float lip = .35f;
+        _box_mesh(this, new Vector3(CX, EXT_Y - .43f, startZ + (rowDepth * 3f - lip) * .5f),
+            new Vector3(tileWidth * 3f, .70f, rowDepth * 3f + lip), _crypt_floor_mat, Vector3.Zero, false);
+        for (int row = 0; row < 3; row++)
         {
-            float rz = VFloat(_it7);
-            foreach (Variant _it8 in new GArray { -4.8f, 0.0f, 4.8f })
+            for (int column = -1; column <= 1; column++)
             {
-                float rx_off = VFloat(_it8);
-                string rel = (((((int)(absf((rz + rx_off))) % 2) == 1)) ? "floor_tile_large_rocks.gltf.glb" : "floor_tile_large.gltf.glb");
-                float y_off = (0.045f + ((float)((tile_idx % 5)) * 0.004f));
-                _spawn_piece(rel, new Vector3((CX + rx_off), (EXT_Y + y_off), rz), (float)((((int)((absf(rx_off) * 30.0f)) % 4) * 90)), new Vector3(1.12f, 1.0f, 1.12f), "none", _crypt_floor_mat);
-                tile_idx += 1;
+                // Step back the two outer ends, keeping every shared edge flush.
+                float north = startZ + row * rowDepth - (row == 0 ? lip : 0f);
+                float length = row < 2 ? rowDepth : column switch { -1 => 2.9f, 1 => 3.5f, _ => rowDepth };
+                float south = startZ + row * rowDepth + length;
+                float depth = south - north;
+                float z = (north + south) * .5f;
+                bool rubble = (row == 1 && column == -1) || (row == 2 && column == 1);
+                string asset = rubble ? "floor_tile_large_rocks.gltf.glb" : "floor_tile_large.gltf.glb";
+                _spawn_piece(asset, new Vector3(CX + column * tileWidth, EXT_Y, z),
+                    column < 0 ? 180f : 0f, new Vector3(tileWidth / slabSize, 1f, depth / slabSize),
+                    "none", _crypt_floor_mat);
             }
         }
         List<GArray> cliff_boulders = new List<GArray> { new GArray { new Vector3((CX - 10.6f), (EXT_Y + 3.6f), 323.5f), new Vector3(5.6f, 6.2f, 5.8f), 301, true }, new GArray { new Vector3((CX + 10.6f), (EXT_Y + 3.6f), 323.5f), new Vector3(5.6f, 6.2f, 5.8f), 302, true }, new GArray { new Vector3((CX - 13.6f), (EXT_Y + 3.0f), 330.0f), new Vector3(5.2f, 4.8f, 5.0f), 303, true }, new GArray { new Vector3((CX + 13.6f), (EXT_Y + 3.0f), 330.0f), new Vector3(5.2f, 4.8f, 5.0f), 304, true }, new GArray { new Vector3((CX - 11.4f), (EXT_Y + 1.9f), 337.5f), new Vector3(4.2f, 3.4f, 4.2f), 305, true }, new GArray { new Vector3((CX + 11.4f), (EXT_Y + 1.9f), 337.5f), new Vector3(4.2f, 3.4f, 4.2f), 306, true }, new GArray { new Vector3(CX, (EXT_Y + 11.2f), 320.5f), new Vector3(10.8f, 4.2f, 6.2f), 307, true }, new GArray { new Vector3((CX - 6.6f), (EXT_Y + 9.4f), 321.5f), new Vector3(5.4f, 4.6f, 5.8f), 308, true }, new GArray { new Vector3((CX + 6.6f), (EXT_Y + 9.4f), 321.5f), new Vector3(5.4f, 4.6f, 5.8f), 309, true }, new GArray { new Vector3(CX, (EXT_Y + 10.6f), 314.5f), new Vector3(13.0f, 4.8f, 6.8f), 310, true } };

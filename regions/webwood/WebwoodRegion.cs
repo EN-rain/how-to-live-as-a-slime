@@ -88,9 +88,11 @@ public partial class WebwoodRegion : Node3D
     public bool is_in_sticky_web(Vector3 pos)
     {
         if (sticky_web_zones.Count == 0) return false;
-        var layout = get_effective_layout();
-        Vector2 center = DVec2(layout, "center");
-        float f_rad = DFloat(layout, "forest_radius");
+        // The bounds do not depend on trail, nest or satellite markers. Read
+        // the live profile without rebuilding their arrays on every ground tick.
+        var p = get_profile();
+        Vector2 center = p.forest_center;
+        float f_rad = maxf(p.forest_radius, 30.0f);
         if (absf(pos.X - center.X) > f_rad || absf(pos.Z - center.Y) > f_rad)
             return false;
         var pxz = new Vector2(pos.X, pos.Z);
