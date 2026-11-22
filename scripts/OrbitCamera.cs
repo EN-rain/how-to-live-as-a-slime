@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Threading.Tasks;
 using Godot;
 using GDict = Godot.Collections.Dictionary;
 using GArray = Godot.Collections.Array;
@@ -70,25 +69,23 @@ public partial class OrbitCamera : Node3D
     public float _target_phi = 1.18f;
     public float _target_radius = 5.4f;
     public float _current_occlusion_dist = 5.4f;
-    public bool _dragging = false;
+    private float _obstructedRadius = float.PositiveInfinity;
+    private MouseButton _dragButton;
+    public bool _dragging => _dragButton != MouseButton.None;
     public float _last_scale = 1.0f;
     public bool _engaged = false;
     public Vector3 _smoothed_vel = Vector3.Zero;
-    public float _ang_vel_theta = 0.0f;
-    public float _ang_vel_phi = 0.0f;
-    public float _frame_drag_theta = 0.0f;
-    public float _frame_drag_phi = 0.0f;
     public float _last_written_theta = 0.45f;
     public float _last_written_phi = 1.18f;
     public float _last_written_radius = 5.4f;
     public GDict _faded_occluders = new GDict();
     public GDict _occluder_group_cache = new GDict();
-    public GDict _touch_points = new GDict();
-    public int _orbit_touch_idx = -1;
-    public float _last_pinch_dist = 0.0f;
 
     public override void _Ready()
     {
+        // _Process follows the interpolated slime each render frame. Do not interpolate
+        // the rig and its Camera3D a second time on the physics clock.
+        PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
         _target_theta = theta;
         _target_phi = phi;
         _target_radius = radius;
@@ -107,17 +104,8 @@ public partial class OrbitCamera : Node3D
 
     public override void _Notification(int what)
     {
-        if ((what == (int)Node.NotificationWMWindowFocusOut))
-        {
-            _dragging = false;
-            _touch_points.Clear();
-            _orbit_touch_idx = -1;
-            _last_pinch_dist = 0.0f;
-            _ang_vel_theta = 0.0f;
-            _ang_vel_phi = 0.0f;
-            _frame_drag_theta = 0.0f;
-            _frame_drag_phi = 0.0f;
-        }
+        if (what == NotificationWMWindowFocusOut || what == NotificationWMMouseExit || what == NotificationPaused)
+            _dragButton = MouseButton.None;
     }
 
     public bool _is_hud_menu_open()
@@ -140,167 +128,100 @@ public partial class OrbitCamera : Node3D
         Vector3 follow_pos = (follow.HasMethod("get_visual_position") ? follow.get_visual_position() : follow.GlobalPosition);
         target = new Vector3(follow_pos.X, ((follow_pos.Y + (target_height_per_scale * s)) - (((liquid_height_drop * s) * follow.liquid_amt))), follow_pos.Z);
         _smoothed_vel = Vector3.Zero;
-        _ang_vel_theta = 0.0f;
-        _ang_vel_phi = 0.0f;
-        _frame_drag_theta = 0.0f;
-        _frame_drag_phi = 0.0f;
-        _dragging = false;
+        _dragButton = MouseButton.None;
         _engaged = true;
         _current_occlusion_dist = radius;
         _update_camera((1.0f / 60.0f));
     }
 
+    // Releases may land on the HUD, which consumes events before _UnhandledInput.
+    // Only begin an orbit over the game, but always end it on release.
+    public override void _Input(InputEvent @event)
+    {
+        if (_dragging && @event is InputEventMouseButton button &&
+            button.ButtonIndex == _dragButton && (!button.Pressed || button.Canceled))
+            _dragButton = MouseButton.None;
+    }
+
     public override void _UnhandledInput(InputEvent @event)
     {
-        if ((((follow == null) || follow.is_dead) || _is_hud_menu_open()))
+        if (@event is InputEventMouseMotion motion)
         {
-            _dragging = false;
-            _touch_points.Clear();
-            _orbit_touch_idx = -1;
-            _last_pinch_dist = 0.0f;
-            return;
-        }
-        if ((@event is InputEventScreenTouch))
-        {
-            InputEventScreenTouch st = (((InputEventScreenTouch)@event) as InputEventScreenTouch);
-            if (st.IsPressed())
+            if (!_dragging) return;
+            var held = _dragButton == MouseButton.Right ? MouseButtonMask.Right : MouseButtonMask.Middle;
+            // Use this event's mask, not the global state from a later event in the same frame.
+            if ((motion.ButtonMask & held) == 0 || !CanLook())
             {
-                _touch_points[st.Index] = st.Position;
-                if ((_touch_points.Count == 1))
-                {
-                    _orbit_touch_idx = st.Index;
-                    _last_pinch_dist = 0.0f;
-                    _ang_vel_theta = 0.0f;
-                    _ang_vel_phi = 0.0f;
-                }
-                else if ((_touch_points.Count >= 2))
-                {
-                    _orbit_touch_idx = -1;
-                    GArray pts = new GArray(_touch_points.Values);
-                    _last_pinch_dist = (VVec2(pts[0])).DistanceTo(VVec2(pts[1]));
-                }
-            }
-            else
-            {
-                _touch_points.Remove(st.Index);
-                if ((st.Index == _orbit_touch_idx))
-                {
-                    _orbit_touch_idx = -1;
-                }
-                if ((_touch_points.Count == 1))
-                {
-                    _orbit_touch_idx = VInt(new GArray(_touch_points.Keys)[0]);
-                    _last_pinch_dist = 0.0f;
-                }
-                else if ((_touch_points.Count < 2))
-                {
-                    _last_pinch_dist = 0.0f;
-                }
-            }
-            return;
-        }
-        else if ((@event is InputEventScreenDrag))
-        {
-            InputEventScreenDrag sd = (((InputEventScreenDrag)@event) as InputEventScreenDrag);
-            _touch_points[sd.Index] = sd.Position;
-            if ((_touch_points.Count >= 2))
-            {
-                GArray pts = new GArray(_touch_points.Values);
-                float dist = (VVec2(pts[0])).DistanceTo(VVec2(pts[1]));
-                if ((_last_pinch_dist > 1.0f))
-                {
-                    float delta_px = (dist - _last_pinch_dist);
-                    _zoom((-delta_px * 0.014f));
-                }
-                _last_pinch_dist = dist;
-            }
-            else if (((sd.Index == _orbit_touch_idx) || (_orbit_touch_idx == -1)))
-            {
-                _orbit_touch_idx = sd.Index;
-                float d_theta = -clampf(((sd.Relative.X * drag_sensitivity) * 1.15f), -0.35f, 0.35f);
-                float y_dir = (invert_y ? 1.0f : -1.0f);
-                float d_phi = clampf((((sd.Relative.Y * drag_sensitivity) * 1.15f) * y_dir), -0.35f, 0.35f);
-                _target_theta += d_theta;
-                float prev_phi = _target_phi;
-                _target_phi = clampf((_target_phi + d_phi), min_phi, max_phi);
-                _frame_drag_theta += d_theta;
-                _frame_drag_phi += ((_target_phi - prev_phi));
-            }
-            return;
-        }
-        if ((@event.IsActionPressed("orbit_drag") || ((((@event is InputEventMouseButton) && (((((InputEventMouseButton)@event).ButtonIndex == MouseButton.Right) || (((InputEventMouseButton)@event).ButtonIndex == MouseButton.Middle)))) && ((InputEventMouseButton)@event).IsPressed()))))
-        {
-            _dragging = true;
-            _ang_vel_theta = 0.0f;
-            _ang_vel_phi = 0.0f;
-        }
-        else if ((@event.IsActionReleased("orbit_drag") || ((((@event is InputEventMouseButton) && (((((InputEventMouseButton)@event).ButtonIndex == MouseButton.Right) || (((InputEventMouseButton)@event).ButtonIndex == MouseButton.Middle)))) && !(((InputEventMouseButton)@event).IsPressed())))))
-        {
-            if ((((!(Input.IsActionPressed("orbit_drag")) && !(Input.IsMouseButtonPressed(MouseButton.Left))) && !(Input.IsMouseButtonPressed(MouseButton.Right))) && !(Input.IsMouseButtonPressed(MouseButton.Middle))))
-            {
-                _dragging = false;
-            }
-        }
-        else if (((@event is InputEventMouseMotion) && _dragging))
-        {
-            bool orbit_held = (((Input.IsMouseButtonPressed(MouseButton.Left) || Input.IsMouseButtonPressed(MouseButton.Right)) || Input.IsMouseButtonPressed(MouseButton.Middle)) || Input.IsActionPressed("orbit_drag"));
-            if (!(orbit_held))
-            {
-                _dragging = false;
+                _dragButton = MouseButton.None;
                 return;
             }
-            InputEventMouseMotion motion = (((InputEventMouseMotion)@event) as InputEventMouseMotion);
-            float d_theta = -clampf((motion.Relative.X * drag_sensitivity), -0.35f, 0.35f);
-            float y_dir = (invert_y ? 1.0f : -1.0f);
-            float d_phi = clampf(((motion.Relative.Y * drag_sensitivity) * y_dir), -0.35f, 0.35f);
-            _target_theta += d_theta;
-            float prev_phi = _target_phi;
-            _target_phi = clampf((_target_phi + d_phi), min_phi, max_phi);
-            _frame_drag_theta += d_theta;
-            _frame_drag_phi += ((_target_phi - prev_phi));
+            Orbit(motion.Relative);
+            GetViewport().SetInputAsHandled();
+            return;
         }
-        else if ((@event is InputEventPanGesture))
+
+        if (@event is InputEventMouseButton button)
         {
-            InputEventPanGesture pan = (((InputEventPanGesture)@event) as InputEventPanGesture);
-            float d_theta = -clampf(((pan.Delta.X * drag_sensitivity) * 12.0f), -0.35f, 0.35f);
-            float y_dir = (invert_y ? 1.0f : -1.0f);
-            float d_phi = clampf((((pan.Delta.Y * drag_sensitivity) * 12.0f) * y_dir), -0.35f, 0.35f);
-            _target_theta += d_theta;
-            _target_phi = clampf((_target_phi + d_phi), min_phi, max_phi);
-        }
-        else if ((@event is InputEventMagnifyGesture))
-        {
-            InputEventMagnifyGesture mag = (((InputEventMagnifyGesture)@event) as InputEventMagnifyGesture);
-            _zoom((((1.0f - clampf(mag.Factor, 0.5f, 2.0f))) * 5.0f));
-        }
-        else if ((@event.IsActionPressed("zoom_in") || ((((@event is InputEventMouseButton) && (((InputEventMouseButton)@event).ButtonIndex == MouseButton.WheelUp)) && ((InputEventMouseButton)@event).IsPressed()))))
-        {
-            if ((follow.dev_mode && Input.IsKeyPressed(Key.Alt)))
-            {
+            if (!button.Pressed || button.Canceled || !CanLook()) return;
+            // Godot can forward the wheel through a button even when clicks stop there.
+            if (GetViewport().GuiGetHoveredControl() is { MouseFilter: Control.MouseFilterEnum.Stop })
                 return;
+            if (button.IsActionPressed("orbit_drag"))
+            {
+                _dragButton = button.ButtonIndex;
             }
+            else if (button.ButtonIndex is MouseButton.WheelUp or MouseButton.WheelDown)
+            {
+                if (follow.dev_mode && button.AltPressed) return; // developer movement speed
+                float steps = button.Factor > 0f ? button.Factor : 1f;
+                _zoom((button.ButtonIndex == MouseButton.WheelUp ? -1f : 1f) * zoom_step * steps);
+            }
+            else return; // In particular, left click belongs to slime_poke.
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+
+        // Desktop trackpad gestures and non-mouse zoom bindings.
+        if (@event is InputEventPanGesture pan && CanLook())
+            Orbit(pan.Delta * 12f);
+        else if (@event is InputEventMagnifyGesture mag && CanLook())
+            _zoom((1f - clampf(mag.Factor, 0.5f, 2f)) * 5f);
+        else if (@event.IsActionPressed("zoom_in") && CanLook())
             _zoom(-zoom_step);
-        }
-        else if ((@event.IsActionPressed("zoom_out") || ((((@event is InputEventMouseButton) && (((InputEventMouseButton)@event).ButtonIndex == MouseButton.WheelDown)) && ((InputEventMouseButton)@event).IsPressed()))))
-        {
-            if ((follow.dev_mode && Input.IsKeyPressed(Key.Alt)))
-            {
-                return;
-            }
+        else if (@event.IsActionPressed("zoom_out") && CanLook())
             _zoom(zoom_step);
-        }
+    }
+
+    private bool CanLook() => is_instance_valid(follow) && !follow.is_dead && !_is_hud_menu_open();
+
+    private void Orbit(Vector2 delta)
+    {
+        _target_theta -= clampf(delta.X * drag_sensitivity, -0.35f, 0.35f);
+        float pitch = clampf(delta.Y * drag_sensitivity, -0.35f, 0.35f);
+        _target_phi = clampf(_target_phi + (invert_y ? pitch : -pitch), min_phi, max_phi);
+    }
+
+    private float LimitZoom(float distance, float scale)
+    {
+        // A new slime is only 0.36 scale. Keep the 5.4 m starting view inside
+        // the zoom range, not outside a scaled-down 3.42 m maximum.
+        float far = (follow.dev_mode ? 28f : max_radius_per_scale) * maxf(1f, scale);
+        return clampf(distance, min_radius_per_scale * scale, far);
     }
 
     public void _zoom(float amount)
     {
-        if ((follow == null))
+        if (follow == null || amount == 0f) return;
+        if (amount < 0f && _obstructedRadius < _target_radius)
         {
-            return;
+            // Zoom in from the visible boom, not an invisible point behind a wall.
+            // A wall by itself must never discard the player's selected zoom.
+            _target_radius = _obstructedRadius;
+            radius = _last_written_radius = minf(radius, _obstructedRadius);
         }
-        float s = follow.slime_scale;
-        float max_r = (((follow.dev_mode ? 28.0f : max_radius_per_scale)) * s);
-        float mult = (clampf((_target_radius / 4.2f), 0.65f, 3.8f) * ((follow.dev_mode ? 2.2f : 1.35f)));
-        _target_radius = clampf((_target_radius + (amount * mult)), (min_radius_per_scale * s), max_r);
+        // Opposite wheel ticks undo each other, including fractional trackpad ticks.
+        float exponent = amount * (follow.dev_mode ? 2.2f : 1.35f) / 4.2f;
+        _target_radius = LimitZoom(_target_radius * exp(clampf(exponent, -8f, 8f)), follow.slime_scale);
     }
 
     public override void _Process(double _delta_d)
@@ -339,40 +260,13 @@ public partial class OrbitCamera : Node3D
         if ((absf((s - _last_scale)) > 1e-4f))
         {
             float ratio = (s / _last_scale);
-            _target_radius *= ratio;
-            radius *= ratio;
+            _target_radius = LimitZoom(_target_radius * ratio, s);
+            radius = LimitZoom(radius * ratio, s);
             _current_occlusion_dist *= ratio;
             _last_scale = s;
         }
-        if (((_dragging || (absf(_frame_drag_theta) > 1e-7f)) || (absf(_frame_drag_phi) > 1e-7f)))
-        {
-            float vel_alpha = (1.0f - exp((-22.0f * dt)));
-            _ang_vel_theta = lerpf(_ang_vel_theta, clampf((_frame_drag_theta / dt), -10.0f, 10.0f), vel_alpha);
-            _ang_vel_phi = lerpf(_ang_vel_phi, clampf((_frame_drag_phi / dt), -10.0f, 10.0f), vel_alpha);
-            _frame_drag_theta = 0.0f;
-            _frame_drag_phi = 0.0f;
-        }
-        if (!(_dragging))
-        {
-            if (((absf(_ang_vel_theta) > 1e-4f) || (absf(_ang_vel_phi) > 1e-4f)))
-            {
-                _target_theta += (_ang_vel_theta * dt);
-                float next_phi = clampf((_target_phi + (_ang_vel_phi * dt)), min_phi, max_phi);
-                if (((next_phi == min_phi) || (next_phi == max_phi)))
-                {
-                    _ang_vel_phi = 0.0f;
-                }
-                _target_phi = next_phi;
-                float coast_decay = exp((-12.0f * dt));
-                _ang_vel_theta *= coast_decay;
-                _ang_vel_phi *= coast_decay;
-            }
-            else
-            {
-                _ang_vel_theta = 0.0f;
-                _ang_vel_phi = 0.0f;
-            }
-        }
+        if (_dragging && !CanLook()) _dragButton = MouseButton.None;
+        // Smooth toward the commanded angle, never add momentum after release.
         theta = lerpf(theta, _target_theta, (1.0f - exp((-rotation_smoothing * dt))));
         phi = lerpf(phi, _target_phi, (1.0f - exp((-rotation_smoothing * dt))));
         _last_written_theta = theta;
@@ -441,6 +335,7 @@ public partial class OrbitCamera : Node3D
         Vector3 offset = new Vector3(((eff_radius * sin(eff_phi)) * sin(theta)), (eff_radius * cos(eff_phi)), ((eff_radius * sin(eff_phi)) * cos(theta)));
         Vector3 cam_pos = (target + offset);
         Vector3 look_target = (target + (Vector3.Up * (((up_t * s) * 3.1f))));
+        _obstructedRadius = float.PositiveInfinity;
         bool noclip_cam = ((follow != null) && follow.is_dev_noclip_active());
         if (!(noclip_cam))
         {
@@ -481,7 +376,9 @@ public partial class OrbitCamera : Node3D
                                 continue;
                             }
                             Vector3 hit_pos = VVec3(hit["position"]);
-                            float hit_dist = maxf((target.DistanceTo(hit_pos) - 0.34f), 1.15f);
+                            // A nearby cave wall takes priority over the preferred zoom minimum.
+                            // Project side rays onto the boom so a lateral offset cannot add depth.
+                            float hit_dist = maxf((hit_pos - target).Dot(dir) - 0.34f, camera.Near + 0.01f);
                             if ((hit_dist < min_hit_dist))
                             {
                                 min_hit_dist = hit_dist;
@@ -506,6 +403,8 @@ public partial class OrbitCamera : Node3D
                         _current_occlusion_dist = lerpf(_current_occlusion_dist, eff_radius, (1.0f - exp((-5.0f * dt))));
                     }
                     float safe_r = minf(dist, _current_occlusion_dist);
+                    if (occluded && min_hit_dist < dist)
+                        _obstructedRadius = radius * (safe_r / dist);
                     cam_pos = (target + (dir * safe_r));
                 }
             }

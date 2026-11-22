@@ -86,6 +86,54 @@ public partial class LivingActor : Node3D
     public float body_height = 1.8f;
     public bool can_ride;
     public bool riding;
+    public float greeting_time;
+    private float _greetingYaw;
+    private float _absorptionAge = -1f;
+    private Slime _absorber;
+    private Transform3D _restModel;
+
+    internal bool AbsorbDefeated(Slime eater)
+    {
+        if (_absorptionAge >= 0f || !is_instance_valid(_model_root)) return false;
+        _restModel = _model_root.Transform;
+        _absorber = eater;
+        _absorptionAge = 0f;
+        return true;
+    }
+
+    private void StepAbsorption(float dt)
+    {
+        if (_absorptionAge < 0f || _absorber == null) return;
+        _absorptionAge += dt;
+        float u = Mathf.SmoothStep(.045f, .48f, _absorptionAge);
+        if (!is_instance_valid(_absorber) || _absorber.is_dead || u >= .999f ||
+            _absorber.GlobalPosition.DistanceSquaredTo(GlobalPosition) > 100f)
+        {
+            if (is_instance_valid(_model_root)) _model_root.Visible = false;
+            _absorber = null;
+            return;
+        }
+        Vector3 target = ToLocal(_absorber.get_visual_position());
+        _model_root.Position = _restModel.Origin.Lerp(target, u) +
+            Vector3.Up * (.24f * Mathf.Sin(Mathf.Pi * u));
+        _model_root.Scale = _restModel.Basis.Scale * Mathf.Max(.01f, 1f - u);
+    }
+
+    internal bool CanGreet => !riding && is_alive() && faction != Faction.HOSTILE &&
+        target_slime == null && target_actor == null && _action_lock <= 0f && vertical_offset < .05f &&
+        ai_state is AIState.SCHEDULE_IDLE or AIState.SCHEDULE_WORK or AIState.SCHEDULE_MOVE;
+
+    internal void Greet(Vector2 toSlime)
+    {
+        greeting_time = role is RoleKind.ANIMAL or RoleKind.DOG ? 1.05f : 1.55f;
+        _greetingYaw = Mathf.Atan2(toSlime.X, toSlime.Y);
+        _play_anim(role switch
+        {
+            RoleKind.GUARD => "idle", RoleKind.ANIMAL or RoleKind.DOG => "eat",
+            RoleKind.MERCHANT => "interact", _ => "cheer"
+        }, true);
+        if (is_small_critter && vertical_offset <= .01f) vertical_vel = 2.2f;
+    }
     public float hp_bar_height = 2.25f;
     public Vector2 velocity_xz = Vector2.Zero;
     public Vector2 knockback_xz = Vector2.Zero;
@@ -299,11 +347,11 @@ public partial class LivingActor : Node3D
 
     public bool apply_damage(float amount, Vector2 push_xz, Node attacker = null, bool is_slime_hit = false)
     {
-        if (riding) return false;
-        if ((!(is_alive()) || !(is_finite(amount))))
+        if (riding || !is_alive() || !is_finite(amount) || amount <= 0f)
         {
             return false;
         }
+        greeting_time = 0f;
         hp -= amount;
         _combat_show_timer = 7.0f;
         if ((is_finite(push_xz.X) && is_finite(push_xz.Y)))
@@ -426,6 +474,15 @@ public partial class LivingActor : Node3D
     public void respawn(Node ecosystem)
     {
         hp = max_hp;
+        if (_absorptionAge >= 0f && is_instance_valid(_model_root))
+        {
+            _model_root.Transform = _restModel;
+            _model_root.Visible = true;
+        }
+        _absorptionAge = -1f;
+        _absorber = null;
+        _slam_grace = greeting_time = 0f;
+        velocity_xz = Vector2.Zero;
         knockback_xz = Vector2.Zero;
         vertical_vel = 0.0f;
         vertical_offset = 0.0f;
@@ -474,6 +531,7 @@ public partial class LivingActor : Node3D
         }
         if ((ai_state == AIState.DEAD))
         {
+            StepAbsorption(dt);
             _respawn_timer -= dt;
             if ((_respawn_timer <= 0.0f))
             {
@@ -525,15 +583,19 @@ public partial class LivingActor : Node3D
             }
             else
             {
-                Node3D sl = VObj<Node3D>(ecosystem.Get("player_slime"));
-                if (((sl != null) && !(VBool(sl.Get("is_dead")))))
+                Slime sl = ((WorldEcosystem)ecosystem).player_slime;
+                if (is_instance_valid(sl) && !sl.is_dead && !sl.dev_mode && sl.motor != null)
                 {
-                    Vector2 sl_xz = new Vector2(sl.GlobalPosition.X, sl.GlobalPosition.Z);
-                    GodotObject motor_ref = VObj<GodotObject>(sl.Get("motor"));
-                    float spd_sl = ((motor_ref != null) ? new Vector2(VVec3(motor_ref.Get("velocity")).X, VVec3(motor_ref.Get("velocity")).Z).Length() : 0.0f);
-                    if (((pos_xz.DistanceTo(sl_xz) < 11.0f) && (spd_sl > 5.5f)))
+                    Vector3 delta = GlobalPosition - sl.GlobalPosition;
+                    Vector2 toward = new(delta.X, delta.Z);
+                    Vector2 speed = new(sl.motor.velocity.X, sl.motor.velocity.Z);
+                    // A sprint on another floor, away from the herd, or behind
+                    // the burrow wall should not set the whole meadow fleeing.
+                    if (Mathf.Abs(delta.Y) < 2.2f && toward.LengthSquared() < 121f &&
+                        speed.LengthSquared() > 30.25f && speed.Dot(toward.Normalized()) > 2.4f &&
+                        sl.motor.ContactVisible(GlobalPosition + Vector3.Up * (.5f * body_height)))
                     {
-                        target_slime = (sl as Slime);
+                        target_slime = sl;
                         ai_state = AIState.FLEE;
                         _state_timer = 3.5f;
                     }
@@ -553,7 +615,12 @@ public partial class LivingActor : Node3D
         Vector2 desired_vel = Vector2.Zero;
         float desired_yaw = Rotation.Y;
         AIState _m1 = ai_state;
-        if (_m1 == AIState.SHELTER_RAIN)
+        if (greeting_time > 0f && CanGreet)
+        {
+            greeting_time = Mathf.Max(0f, greeting_time - dt);
+            desired_yaw = _greetingYaw;
+        }
+        else if (_m1 == AIState.SHELTER_RAIN)
         {
             Vector2 sh = ((WorldEcosystem)ecosystem).nav_graph.get_nearest_shelter(pos_xz);
             if ((pos_xz.DistanceTo(sh) > 2.2f))
@@ -695,7 +762,7 @@ public partial class LivingActor : Node3D
             else
             {
                 Vector2 goal_xz = _path[(_path.Count - 1)];
-                if ((pos_xz.DistanceTo(goal_xz) < 1.35f))
+                if (pos_xz.DistanceTo(goal_xz) < (((WorldEcosystem)ecosystem).nav_graph.InMarket(pos_xz) ? .36f : 1.35f))
                 {
                     _path = new List<Vector2>(Array.Empty<Vector2>());
                     ai_state = (((((role == RoleKind.MERCHANT) || (role == RoleKind.ARTISAN)) || (role == RoleKind.FISHERMAN))) ? AIState.SCHEDULE_WORK : AIState.SCHEDULE_IDLE);
@@ -770,6 +837,8 @@ public partial class LivingActor : Node3D
             new_xz.X = clampf(new_xz.X, room_min_xz.X, room_max_xz.X);
             new_xz.Y = clampf(new_xz.Y, room_min_xz.Y, room_max_xz.Y);
         }
+        if (subterranean_kind == 0 && step_v.LengthSquared() > 0f)
+            new_xz = ((WorldEcosystem)ecosystem).nav_graph.MarketStep(pos_xz, new_xz);
         if ((new_xz.DistanceSquaredTo(_last_ground_xz) > 1e-7f))
         {
             bool is_fisherman = ((role == RoleKind.FISHERMAN));
@@ -792,12 +861,15 @@ public partial class LivingActor : Node3D
             }
             else
             {
-                GlobalPosition = GlobalPosition with { X = new_xz.X };
-                GlobalPosition = GlobalPosition with { Z = new_xz.Y };
+                GlobalPosition = GlobalPosition with { X = new_xz.X, Z = new_xz.Y };
                 _cached_ground_y = probe_y;
                 _last_ground_xz = new_xz;
             }
         }
+        // The procedural gait was always reading zero velocity. Measure what
+        // actually moved, after room bounds and shore rejection, not intent.
+        Vector3 moved = GlobalPosition;
+        velocity_xz = (new Vector2(moved.X, moved.Z) - pos_xz) / Mathf.Max(dt, .0001f);
         vertical_vel = clampf(vertical_vel, -30.0f, 14.0f);
         if (((vertical_offset > 0.0f) || (vertical_vel > 0.0f)))
         {
@@ -818,7 +890,6 @@ public partial class LivingActor : Node3D
 
     public void step_animation_lod(float delta, float dist_sq, int frame_idx, bool cave_hidden)
     {
-        if (riding) return;
         if (!(Visible))
         {
             return;
@@ -837,12 +908,13 @@ public partial class LivingActor : Node3D
                 }
             }
         }
-        float freeze_sq = (is_small_critter ? 4900.0f : 9025.0f);
+        float freeze_sq = (is_small_critter ? 4900.0f : 8100.0f);
         if (((cave_hidden || !(_on_screen)) || (dist_sq >= freeze_sq)))
         {
             _anim_accum_dt = 0.0f;
             return;
         }
+        if (riding || _absorptionAge >= 0f) return;
         if (((_anim == null) || !(is_instance_valid(_anim))))
         {
             if ((((_model_root != null) && is_instance_valid(_model_root)) && !(string.IsNullOrEmpty(proc_gait))))
@@ -882,9 +954,9 @@ public partial class LivingActor : Node3D
             _anim.Advance(_anim_accum_dt);
             _anim_accum_dt = 0.0f;
         }
-        else if ((dist_sq < 3025.0f))
+        else if ((dist_sq < 2025.0f))
         {
-            if ((((((actor_idx + frame_idx)) & 1)) == 0))
+            if ((((((actor_idx + frame_idx)) & 1)) == 0) || (_anim_accum_dt >= 0.033f))
             {
                 _anim.Advance(_anim_accum_dt);
                 _anim_accum_dt = 0.0f;
@@ -892,9 +964,9 @@ public partial class LivingActor : Node3D
         }
         else
         {
-            if ((((((actor_idx + frame_idx)) % 5)) == 0))
+            if ((_anim_accum_dt >= 0.05f))
             {
-                _anim.Advance(_anim_accum_dt);
+                _anim.Advance(minf(_anim_accum_dt, 0.1f));
                 _anim_accum_dt = 0.0f;
             }
         }
@@ -1022,6 +1094,10 @@ public partial class LivingActor : Node3D
                 Vector2 s_xz = new Vector2(target_slime.GlobalPosition.X, target_slime.GlobalPosition.Z);
                 Vector2 delta_s = (s_xz - pos_xz);
                 Vector2 dir = ((delta_s.LengthSquared() > 0.0001f) ? delta_s.Normalized() : new Vector2(sin(Rotation.Y), cos(Rotation.Y)));
+                Vector3 origin = GlobalPosition + Vector3.Up * (body_height * .50f);
+                if (target_slime.motor == null || target_slime.dev_mode ||
+                    target_slime.model.contact_radius(GlobalPosition.Y, GlobalPosition.Y + body_height, out _) <= 0f ||
+                    !target_slime.motor.ContactVisible(origin)) return;
                 ((WorldEcosystem)ecosystem).damage_player_slime(target_slime, new Vector3((dir.X * 5.2f), 2.2f, (dir.Y * 5.2f)), (attack_damage * 0.045f), display_name);
             }
         }
@@ -1055,7 +1131,8 @@ public partial class LivingActor : Node3D
 
     public Vector2 _follow_path(Vector2 pos_xz, float spd, VillageNavGraph _nav)
     {
-        while (((_path_idx < _path.Count) && (pos_xz.DistanceTo(_path[_path_idx]) < 1.25f)))
+        float reach = _nav.InMarket(pos_xz) ? .31f : 1.25f;
+        while (_path_idx < _path.Count && pos_xz.DistanceTo(_path[_path_idx]) < reach)
         {
             _path_idx += 1;
         }

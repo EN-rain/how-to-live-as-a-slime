@@ -194,7 +194,17 @@ public partial class Slime : Node3D
     public int _lod_level = -1;
     public float _lod_timer = 0.0f;
     public ShaderMaterial _mat;
-    public GDict _shader_param_cache = new GDict();
+    // Keep repeated parameter comparisons managed. Converting a StringName to
+    // a Variant dictionary key on every simulation tick allocates native wrappers.
+    private readonly Dictionary<StringName, Variant> _shader_param_cache = new();
+    private static readonly StringName MoveBack = new("move_back");
+    private static readonly StringName MoveForward = new("move_forward");
+    private static readonly StringName MoveLeft = new("move_left");
+    private static readonly StringName MoveRight = new("move_right");
+    private static readonly StringName RunAction = new("run");
+    private static readonly StringName JumpAction = new("jump");
+    private static readonly StringName HudGroup = new("hud");
+    private static readonly StringName TerrainGroup = new("terrain");
     public float _time = 0.0f;
     public float _impulse_time = 10.0f;
     public float _impulse2_time = 10.0f;
@@ -271,10 +281,6 @@ public partial class Slime : Node3D
     public Vector3 _last_safe_pos = Vector3.Zero;
     public Node _terrain_ref = null;
     public bool _sea_warned = false;
-    public Vector2 virtual_move = Vector2.Zero;
-    public bool virtual_jump_pressed = false;
-    public bool virtual_run_pressed = false;
-    public bool _prev_virtual_jump = false;
     public float _last_web_toast_t = -999.0f;
     public float _combat_hit_cd = 0.0f;
     public float _slam_bounce_cd = 0.0f;
@@ -423,6 +429,7 @@ public partial class Slime : Node3D
         motor.velocity = Vector3.Zero;
         motor.vertical_vel = 0.0f;
         motor.impact_speed = 0.0f;
+        motor.strongest_impact_normal = Vector3.Zero;
         motor.last_sweep_fraction = 1.0f;
         motor.contact_normals.Clear();
         motor.contact_bodies.Clear();
@@ -430,6 +437,7 @@ public partial class Slime : Node3D
         motor.ground_body = null;
         motor.support_y = tuning.floor_y;
         _shader_param_cache.Clear();
+        ResetContactFeedback();
         _reset_array_uniforms();
         set_shader_param(SN_REF_RADIUS, tuning.reference_radius);
         set_shader_param(SN_SPLIT_AMT, 0.0f);
@@ -464,6 +472,7 @@ public partial class Slime : Node3D
 
     public override void _Ready()
     {
+        PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
         if (role == Role.PLAYER && !IsInGroup("player_slime"))
         {
             AddToGroup("player_slime");
@@ -512,6 +521,7 @@ public partial class Slime : Node3D
         model.configure(tuning);
         motor = new SlimeMotor();
         motor.setup(this, model, tuning);
+        BuildContactShade();
         motor.velocity = _velocity_cache;
         _resolve_model(0.0f, 1.0f, 1.0f);
         sq_dir = model.axis;
@@ -713,24 +723,20 @@ public partial class Slime : Node3D
         set_shader_param(SN_SHADER_LOD, ((level == 1) ? 1.0f : 0.0f));
     }
 
+    private readonly List<Rid> _pendingExclusions = new(5);
+    private readonly List<SlimeProps.PropData> _localFood = new(8);
+
     public void _refresh_exclusions()
     {
-        List<Rid> rids = new List<Rid>();
-        if ((_proxy != null))
-        {
-            rids.Add(_proxy.GetRid());
-        }
-        rids.AddRange(_exempt_rids());
-        if ((props != null))
-        {
-            rids.AddRange(props.rids_edible_by(this));
-        }
-        motor.set_exclude(rids);
+        _pendingExclusions.Clear();
+        if (_proxy != null) _pendingExclusions.Add(_proxy.GetRid());
+        AddSiblingExclusions(_pendingExclusions);
+        props?.AddFoodExclusions(this, _pendingExclusions);
+        motor.set_exclude(_pendingExclusions);
     }
 
-    public List<Rid> _exempt_rids()
+    private void AddSiblingExclusions(List<Rid> rids)
     {
-        List<Rid> rids = new List<Rid>();
         if ((((is_budding && (bud_parent != null)) && is_instance_valid(bud_parent)) && !(((_bud_snapped && _bud_clear)))))
         {
             rids.Add(bud_parent.get_proxy_rid());
@@ -757,7 +763,6 @@ public partial class Slime : Node3D
                 }
             }
         }
-        return rids;
     }
 
     public void _reset_array_uniforms()
@@ -806,7 +811,8 @@ public partial class Slime : Node3D
         {
             return false;
         }
-        Node hud = GetTree().GetFirstNodeInGroup("hud");
+        Node hud = GetTree().GetFirstNodeInGroup(HudGroup);
+        if (hud is SlimeHud playerHud) return playerHud.is_menu_open();
         return (((hud != null) && hud.HasMethod("is_menu_open")) && VBool(hud.Call("is_menu_open")));
     }
 
@@ -882,10 +888,6 @@ public partial class Slime : Node3D
             if ((@event is InputEventMouse mouseEv))
             {
                 _try_poke(mouseEv.Position);
-            }
-            else if ((@event is InputEventScreenTouch))
-            {
-                _try_poke(((InputEventScreenTouch)@event).Position);
             }
             else
             {
@@ -1037,8 +1039,8 @@ public partial class Slime : Node3D
         {
             return;
         }
-        Variant prev = DGet(_shader_param_cache, param);
-        if (((prev.VariantType != Variant.Type.Nil) && _same_param(prev, value)))
+        if (_shader_param_cache.TryGetValue(param, out var prev)
+            && prev.VariantType != Variant.Type.Nil && _same_param(prev, value))
         {
             return;
         }
@@ -1149,6 +1151,8 @@ public partial class Slime : Node3D
         Vector3 visual_foot = (interp_pos - new Vector3(0.0f, foot_offset, 0.0f));
         body.GlobalPosition = (visual_foot + (_visual_up * foot_offset));
         body.Basis = new Basis(rot_q).Orthonormalized().Scaled((Vector3.One * ((s / maxf(slime_scale, 1e-4f)))));
+        RenderContactFeedback((float)f);
+        DrawContactShade(visual_foot, s);
         if ((((props != null) && !(_is_sleeping)) && !((_solid_dent_props.Count == 0))))
         {
             props._update_solid_uniforms_visual(this);
@@ -1225,7 +1229,7 @@ public partial class Slime : Node3D
             _tick_dev_movement(dt);
             return;
         }
-        motor.want_run_swim = ((((role == Role.PLAYER) && ((Input.IsActionPressed("run") || virtual_run_pressed))) && (desired.LengthSquared() > 0.01f)));
+        motor.want_run_swim = ((((role == Role.PLAYER) && (Input.IsActionPressed(RunAction))) && (desired.LengthSquared() > 0.01f)));
         motor.update_water_state(dt, _is_subterranean_for_water());
         if ((motor.on_ground || motor.in_water))
         {
@@ -1243,12 +1247,16 @@ public partial class Slime : Node3D
         bool in_sticky = false;
         if ((((role == Role.PLAYER) && motor.on_ground) && !(motor.in_water)))
         {
-            Node t_node = GetTree().GetFirstNodeInGroup("terrain");
+            Node t_node = GetTree().GetFirstNodeInGroup(TerrainGroup);
             if (((t_node == null) && (GetParent() != null)))
             {
                 t_node = GetParent().GetNodeOrNull("TerrainScene");
             }
-            if (((t_node != null) && t_node.HasMethod("get_webwood_region")))
+            if (t_node is TerrainScene terrain)
+            {
+                in_sticky = terrain.get_webwood_region()?.is_in_sticky_web(GlobalPosition) ?? false;
+            }
+            else if (((t_node != null) && t_node.HasMethod("get_webwood_region")))
             {
                 Variant wreg = t_node.Call("get_webwood_region");
                 if (((wreg.VariantType != Variant.Type.Nil) && VBool(CallMethod(wreg.AsGodotObject(), "has_method", "is_in_sticky_web"))))
@@ -1557,7 +1565,10 @@ public partial class Slime : Node3D
         _breadcrumb_timer = 0.0f;
         if ((motor != null))
         {
-            motor.teleport_to(new Vector3(target_xz.X, (dest_foot_y + tuning.skin), target_xz.Y));
+            var foot = new Vector3(target_xz.X, dest_foot_y + tuning.skin, target_xz.Y);
+            if (!is_underground && _terrain_ref is TerrainScene terrain)
+                foot = motor.ClearSurfaceArrival(foot, terrain);
+            motor.teleport_to(foot);
         }
         _prev_global_pos = GlobalPosition;
         _apply_transform();
@@ -1661,10 +1672,7 @@ public partial class Slime : Node3D
         }
         if ((new_scale > (slime_scale + 1e-6f)))
         {
-            float new_core_r = ((model.rest_max_radius * new_scale) * model.min_squeeze());
-            Vector3 new_sweep_orig = (model.foot + new Vector3(0.0f, (new_core_r + 0.04f), 0.0f));
-            Vector3 new_center = (model.foot + new Vector3(0.0f, (model.rest_half_height * new_scale), 0.0f));
-            if ((!(motor.core_sphere_clear(new_sweep_orig, new_core_r)) || !(motor.core_sphere_clear(new_center, new_core_r))))
+            if (!motor.core_span_clear(model.foot, new_scale))
             {
                 expansion_blocked = "growth blocked by geometry";
                 return;
@@ -1821,7 +1829,7 @@ public partial class Slime : Node3D
 
     public void _resolve_posture(float _dt)
     {
-        _passage = new GDict();
+        if (_passage.Count != 0) _passage.Clear();
         cur_gap_w = INF;
         sq_target = 1.0f;
         squeeze_k = 1.0f;
@@ -1839,13 +1847,10 @@ public partial class Slime : Node3D
     {
         if (_is_hud_menu_open())
         {
-            virtual_move = Vector2.Zero;
-            virtual_jump_pressed = false;
-            virtual_run_pressed = false;
             return Vector3.Zero;
         }
-        float in_z = clampf((Input.GetAxis("move_back", "move_forward") + virtual_move.Y), -1.0f, 1.0f);
-        float in_x = clampf((Input.GetAxis("move_left", "move_right") + virtual_move.X), -1.0f, 1.0f);
+        float in_z = Input.GetAxis(MoveBack, MoveForward);
+        float in_x = Input.GetAxis(MoveLeft, MoveRight);
         Camera3D cam = get_active_camera();
         Vector3 fwd = new Vector3(0.0f, 0.0f, -1.0f);
         Vector3 right = new Vector3(1.0f, 0.0f, 0.0f);
@@ -1884,9 +1889,9 @@ public partial class Slime : Node3D
         Vector3 desired = ((fwd * in_z) + (right * in_x));
         if (dev_mode)
         {
-            cur_max = (dev_speed * ((((Input.IsActionPressed("run") || virtual_run_pressed)) ? 2.5f : 1.0f)));
+            cur_max = (dev_speed * (((Input.IsActionPressed(RunAction)) ? 2.5f : 1.0f)));
         }
-        else if ((Input.IsActionPressed("run") || virtual_run_pressed))
+        else if (Input.IsActionPressed(RunAction))
         {
             cur_max = tuning.run_speed;
         }
@@ -1958,9 +1963,8 @@ public partial class Slime : Node3D
             _coyote_timer = maxf(0.0f, (_coyote_timer - dt));
         }
         _jump_buffer_timer = maxf(0.0f, (_jump_buffer_timer - dt));
-        bool jump_pressed = (Input.IsActionPressed("jump") || virtual_jump_pressed);
-        bool jump_just_pressed = (Input.IsActionJustPressed("jump") || ((virtual_jump_pressed && !(_prev_virtual_jump))));
-        _prev_virtual_jump = virtual_jump_pressed;
+        bool jump_pressed = Input.IsActionPressed(JumpAction);
+        bool jump_just_pressed = Input.IsActionJustPressed(JumpAction);
         if (jump_just_pressed)
         {
             if ((_coyote_timer > 0.0f))
@@ -2016,7 +2020,7 @@ public partial class Slime : Node3D
                 in_y -= 1.0f;
             }
         }
-        float active_speed = (dev_speed * ((Input.IsActionPressed("run") ? 2.5f : 1.0f)));
+        float active_speed = (dev_speed * ((Input.IsActionPressed(RunAction) ? 2.5f : 1.0f)));
         cur_max = active_speed;
         Vector3 desired = (desired_horiz + new Vector3(0.0f, (in_y * active_speed), 0.0f));
         if (((desired.LengthSquared() > (active_speed * active_speed)) && dev_fly))
@@ -2054,9 +2058,7 @@ public partial class Slime : Node3D
                 float dy = (motor.velocity.Y * dt);
                 if ((absf(dy) > 1e-6f))
                 {
-                    motor._sync_foot();
-                    GArray fr_v = motor._cast(model.foot, new Vector3(0.0f, dy, 0.0f), true, null, LAYER_SOLID);
-                    float safe_v = ((VFloat(fr_v[1]) >= 0.999999f) ? 1.0f : clampf(VFloat(fr_v[0]), 0.0f, 1.0f));
+                    float safe_v = motor._sweep_vertical(dy);
                     GlobalPosition = GlobalPosition with { Y = GlobalPosition.Y + ((dy * safe_v)) };
                 }
                 motor.vertical_vel = 0.0f;
@@ -2229,10 +2231,10 @@ public partial class Slime : Node3D
         }
         if (((props != null) && (_ai_recovery_timer <= 0.0f)))
         {
-            List<SlimeProps.PropData> near_props = props.query_nearby_props(new Vector2(GlobalPosition.X, GlobalPosition.Z), 13.0f);
+            props.query_nearby_props_into(new Vector2(GlobalPosition.X, GlobalPosition.Z), 13f, _localFood);
             Variant best_p = default(Variant);
             float best_d2 = INF;
-            foreach (SlimeProps.PropData p in near_props)
+            foreach (SlimeProps.PropData p in _localFood)
             {
                 if (((!(props.is_edible_by_push(this, p)) || (p.mesh == null)) || !(is_instance_valid(p.mesh))))
                 {
@@ -2330,11 +2332,12 @@ public partial class Slime : Node3D
             _lean_vel = Vector3.Zero;
             _lean *= exp((-14.0f * dt));
         }
-        if (motor.just_landed)
+        if (motor.just_landed && motor.landing_impact_speed > .9f)
         {
-            float imp = clampf((motor.landing_impact_speed / 15.0f), 0.22f, 1.45f);
-            splat_v += (imp * 7.5f);
-            spread_v += (imp * 5.2f);
+            float imp = clampf((motor.landing_impact_speed - .9f) / 12.0f, 0f, 1.15f);
+            // Reverse the last airborne stretch before spreading on contact.
+            splat_v += (imp * 9.2f);
+            spread_v += (imp * 6.35f);
             trigger_poke(new Vector3(0.0f, (0.85f * tuning.reference_radius), 0.0f), new Vector3(0.0f, (-imp * 1.65f), 0.0f));
             trigger_poke2(new Vector3(0.0f, (-0.45f * tuning.reference_radius), 0.0f), new Vector3(0.0f, (imp * 1.05f), 0.0f));
         }
@@ -2359,20 +2362,14 @@ public partial class Slime : Node3D
         {
             _swim_ripple_timer = 0.34f;
         }
-        float air_stretch = (((!(motor.on_ground) && !(motor.in_water))) ? clampf((((absf(motor.vertical_vel) - 0.8f)) / 14.0f), 0.0f, 0.42f) : 0.0f);
-        float splat_target = (is_charging_jump ? (0.56f * jump_charge) : -air_stretch);
-        splat_v += (((((splat_target - splat_x)) * 48.0f) * sdt) - ((splat_v * 8.5f) * sdt));
-        splat_x = clampf((splat_x + (splat_v * sdt)), -0.44f, 0.68f);
-        float spread_target = (is_charging_jump ? (0.36f * jump_charge) : ((-0.14f * ((air_stretch / 0.42f)))));
-        spread_v += (((((spread_target - spread_x)) * 34.0f) * sdt) - ((spread_v * 7.2f) * sdt));
-        spread_x = clampf((spread_x + (spread_v * sdt)), -0.24f, 0.58f);
+        StepGel(dt);
         if ((speed > tuning.moving_threshold))
         {
             float diff = (atan2(_crawl_dir.X, _crawl_dir.Z) - _facing_yaw);
             diff = atan2(sin(diff), cos(diff));
             _facing_yaw += (diff * ((1.0f - exp((-tuning.facing_response * dt)))));
         }
-        float blink = ((fmod(_time, tuning.blink_period) > tuning.blink_start) ? tuning.blink_closed_amount : 1.0f);
+        ObserveSideImpact(dt);
         if ((_mat != null))
         {
             float air_crawl_mult = (((!(motor.on_ground) && !(motor.in_water))) ? 0.15f : 1.0f);
@@ -2383,11 +2380,8 @@ public partial class Slime : Node3D
             set_shader_param(SN_MOVE_AMT, ((speed01 * ((1.0f - (0.95f * calm)))) * air_crawl_mult));
             set_shader_param(SN_CRAWL, _crawl_phase);
             set_shader_param(SN_LEAN, _lean);
-            set_shader_param(SN_SPLAT, splat_x);
-            set_shader_param(SN_SPREAD, spread_x);
             set_shader_param(SN_RIPPLE_INTENSITY, (((((tuning.ripple_base + (tuning.ripple_per_speed * speed01)) + (liquid_amt * 0.15f)) + (press_amt * 0.28f)) + (absf(splat_x) * 0.35f)) + charge_tremble));
             set_shader_param(SN_FACING, _facing_yaw);
-            set_shader_param(SN_BLINK, blink);
             set_shader_param(SN_LIQUID, liquid_amt);
             set_shader_param(SN_LIQUID_HEIGHT, height_ratio);
             set_shader_param(SN_LIQUID_SPREAD, model.spread);
@@ -2412,7 +2406,8 @@ public partial class Slime : Node3D
                     cum = (VFloat(last["cum_dist"]) + (VVec3(last["pos"])).DistanceTo(pos));
                 }
                 float ceiling = INF;
-                if ((((liquid_amt > 0.01f) || (squeeze_k < 0.999f)) || (((props != null) && !((props.query_nearby_props(new Vector2(pos.X, pos.Z), 1.0f).Count == 0))))))
+                props?.query_nearby_props_into(new Vector2(pos.X, pos.Z), 1f, _localFood);
+                if (liquid_amt > .01f || squeeze_k < .999f || (props != null && _localFood.Count > 0))
                 {
                     ceiling = _measure_ceiling_clearance();
                 }
@@ -2751,8 +2746,10 @@ public partial class Slime : Node3D
         motor.move_vertical(dt, 0.02f);
         _apply_transform();
         _sync_proxy();
-        bool close = (dist < (0.6f * maxf((merge_target.model.rest_max_radius * merge_target.slime_scale), 0.2f)));
-        if ((close && !(_has_merged)))
+        merge_target.motor._sync_foot();
+        float mergeReach = 0.6f * maxf(merge_target.model.rest_max_radius * merge_target.slime_scale, 0.2f);
+        bool close = model.foot.DistanceSquaredTo(merge_target.model.foot) < mergeReach * mergeReach;
+        if (close && !_has_merged && merge_target._merge_path_clear(this))
         {
             _has_merged = true;
             merge_target.add_volume(get_volume());
@@ -3046,10 +3043,8 @@ public partial class Slime : Node3D
 
     public bool _merge_path_clear(Slime other)
     {
-        Vector3 from = (other.motor.core_sweep_origin() + new Vector3(0.0f, 0.18f, 0.0f));
-        Vector3 to = (motor.core_sweep_origin() + new Vector3(0.0f, 0.18f, 0.0f));
-        GArray fr = other.motor.cast_core_sphere(from, (to - from));
-        return ((VFloat(fr[1]) >= 0.95f) || (from.DistanceTo(to) <= 5.0f));
+        motor._sync_foot();
+        return other.motor.core_path_clear(model.foot);
     }
 
     public void _clamp_arena()

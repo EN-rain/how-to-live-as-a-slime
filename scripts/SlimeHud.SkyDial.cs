@@ -5,13 +5,17 @@ namespace HowToLiveAsASlime;
 
 public partial class SlimeHud
 {
-    private bool _desktopSkyDial;
     private Control _skyDialHud;
     private TextureRect _zoneBrush, _zoneIllustration, _dialCrescent, _dialSun;
-    private Label _dialTime, _jumpKey;
-    private Control _moveKeyGroup, _jumpKeyGroup;
-    private readonly Label[] _moveKeys = new Label[4];
-    private static readonly string[] MoveActions = { "move_forward", "move_left", "move_back", "move_right" };
+    private Label _dialTime;
+
+    // A title belongs to a stable visit, not to each map sample. Time is in
+    // gameplay seconds so loading a world cannot consume its initial title.
+    private const float EntryFadeIn = .20f, EntryHold = 2.25f, EntryFadeOut = .45f;
+    private const float EntryLifetime = EntryFadeIn + EntryHold + EntryFadeOut;
+    private string _candidateArea = "", _previousArea = "";
+    private float _areaDwell, _entryAge = EntryLifetime;
+    private bool _areaTitles = true, _reducedMotion, _awaitingTeleportArea;
 
     private static TextureRect SkyArt(string nodeName, string texture, bool keepRatio = true) => new()
     {
@@ -44,14 +48,14 @@ public partial class SlimeHud
         AddChild(_skyDialHud);
         _skyDialHud.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
 
-        _env_pill = new PanelContainer { Name = "PaintedLocationSign", MouseFilter = MouseFilterEnum.Ignore };
+        _env_pill = new PanelContainer { Name = "PaintedLocationSign", Visible = false, MouseFilter = MouseFilterEnum.Ignore };
         _env_pill.AddThemeStyleboxOverride("panel", new StyleBoxEmpty());
         _skyDialHud.AddChild(_env_pill);
         var signLayout = new Control { MouseFilter = MouseFilterEnum.Ignore };
         _env_pill.AddChild(signLayout);
         _zoneBrush = SkyArt("SignBrush", "zone-brush", false);
         _zoneIllustration = SkyArt("BiomeIllustration", "meadow");
-        _env_line = PaintedLabel("PlaceName", "Exploring", SkyDialSkin.Cream);
+        _env_line = PaintedLabel("PlaceName", "", SkyDialSkin.Cream, true);
         signLayout.AddChild(_zoneBrush);
         signLayout.AddChild(_zoneIllustration);
         signLayout.AddChild(_env_line);
@@ -66,55 +70,81 @@ public partial class SlimeHud
         _skyDialHud.AddChild(_weatherNote);
         _dialSun.Hide();
 
-        var hints = new HBoxContainer { Name = "CornerKeyHints", MouseFilter = MouseFilterEnum.Ignore };
-        _hintCard = hints;
-        hints.AddThemeConstantOverride("separation", 13);
-        var moveRow = new HBoxContainer { Name = "MovementKeys", MouseFilter = MouseFilterEnum.Ignore, AccessibilityName = "Movement keys" };
-        var jumpRow = new HBoxContainer { Name = "JumpKey", MouseFilter = MouseFilterEnum.Ignore, AccessibilityName = "Jump key" };
-        _moveKeyGroup = moveRow;
-        _jumpKeyGroup = jumpRow;
-        moveRow.AddThemeConstantOverride("separation", 4);
-        jumpRow.AddThemeConstantOverride("separation", 6);
-        hints.AddChild(moveRow);
-        hints.AddChild(jumpRow);
-        for (int i = 0; i < MoveActions.Length; i++)
-            _moveKeys[i] = AddKeyChip(moveRow, $"MovementBinding{i}");
-        _jumpKey = AddKeyChip(jumpRow, "JumpBinding");
-        _hint = _jumpKey;
-        _skyDialHud.AddChild(_hintCard);
+        var settings = SlimeSettings.get_or_create();
+        if (settings != null)
+            ConfigureAreaTitles(settings.get_value("gameplay", "show_area_titles", true).AsBool(),
+                                settings.get_value("accessibility", "reduce_motion", false).AsBool());
         Resized += LayoutSkyDial;
         LayoutSkyDial();
     }
 
-    private static Label AddKeyChip(HBoxContainer row, string name)
+    internal void ConfigureAreaTitles(bool show, bool reduceMotion)
     {
-        var chip = new PanelContainer { MouseFilter = MouseFilterEnum.Ignore };
-        chip.AddThemeStyleboxOverride("panel", SkyDialSkin.Paint("key-chip", Colors.White, 6, 2));
-        chip.CustomMinimumSize = new Vector2(24, 24);
-        var legend = PaintedLabel(name, "", new Color("1f4551"), true, false);
-        legend.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
-        chip.AddChild(legend);
-        row.AddChild(chip);
-        return legend;
+        _areaTitles = show;
+        _reducedMotion = reduceMotion;
+        if (!show) _env_pill?.Hide();
     }
 
-    private void UpdateCornerBindings(SlimeSettings settings)
+    private void ResetAreaTitleForTeleport()
     {
-        bool moveAvailable = false;
-        for (int i = 0; i < MoveActions.Length; i++)
-            moveAvailable |= UpdateKey(_moveKeys[i], settings, MoveActions[i]);
-        _moveKeyGroup.Visible = moveAvailable;
-        _jumpKeyGroup.Visible = UpdateKey(_jumpKey, settings, "jump");
+        // Hide the previous location before closing the menu. The first HUD
+        // sample uses the actual landing position, not the button caption.
+        _env_pill?.Hide();
+        _entryAge = EntryLifetime;
+        _areaDwell = 0;
+        _candidateArea = "";
+        _awaitingTeleportArea = true;
+        _stat_accum_dt = .10f;
     }
 
-    private static bool UpdateKey(Label label, SlimeSettings settings, string action)
+    private void ObserveArea(string area, float sampleSeconds)
     {
-        var keys = settings?.get_action_keys(action);
-        string binding = keys is { Count: > 0 } ? OS.GetKeycodeString((Key)keys[0]) : "";
-        bool available = !string.IsNullOrWhiteSpace(binding);
-        label.Text = binding;
-        if (label.GetParent() is Control chip) chip.Visible = available;
-        return available;
+        if (_menu_open || slime.is_dead || string.IsNullOrWhiteSpace(area))
+        {
+            _candidateArea = "";
+            return;
+        }
+        if (area != _candidateArea)
+        {
+            _candidateArea = area;
+            _areaDwell = 0;
+        }
+        else _areaDwell += sampleSeconds;
+        // Only the first valid sample after a jump bypasses border debounce.
+        // A different destination in the same biome is not a new area visit.
+        bool justTeleported = _awaitingTeleportArea;
+        _awaitingTeleportArea = false;
+        if (area == _last_env) return;
+
+        // Across a seam the same two labels can alternate on successive ticks.
+        // Require a longer stay before announcing an immediate turn back.
+        float dwell = area == _previousArea && _entryAge < EntryLifetime ? .90f : .32f;
+        if (!justTeleported && _last_env.Length != 0 && _areaDwell < dwell) return;
+        _previousArea = _last_env;
+        _last_env = area;
+        _entryAge = 0;
+        _env_line.Text = area;
+        SetSkyLocation(area);
+        if (!_areaTitles) return;
+        _env_pill.Modulate = _reducedMotion ? Colors.White : Colors.Transparent;
+        _env_pill.Show();
+    }
+
+    private void AdvanceAreaTitle(float dt)
+    {
+        if (_entryAge >= EntryLifetime) return;
+        _entryAge += dt;
+        if (!(_env_pill?.Visible ?? false)) return;
+        if (_entryAge >= EntryLifetime || slime.is_dead)
+        {
+            _env_pill.Hide();
+            return;
+        }
+        float opacity = _reducedMotion ? 1f : Mathf.Min(
+            Mathf.SmoothStep(0f, EntryFadeIn, _entryAge),
+            Mathf.SmoothStep(0f, EntryFadeOut, EntryLifetime - _entryAge));
+        if (!Mathf.IsEqualApprox(_env_pill.Modulate.A, opacity))
+            _env_pill.Modulate = new Color(1, 1, 1, opacity);
     }
 
     private static void Place(Control control, float x, float y, float w, float h)
@@ -129,16 +159,22 @@ public partial class SlimeHud
         float w = Size.X, h = Size.Y;
         float s = Mathf.Clamp(Mathf.Min(w / 1230f, h / 690f), 0.57f, 1.18f);
         float gutter = 23f * s;
-        int locationFont = Mathf.RoundToInt(21 * s);
-        float zoneText = SkyDialSkin.Serif.GetStringSize(_env_line.Text, HorizontalAlignment.Left, -1f, locationFont).X;
-        float signWidth = Mathf.Clamp(zoneText + 114 * s, 254 * s, Mathf.Min(w * .60f, 530 * s));
-        if (zoneText > signWidth - 97 * s)
-            locationFont = Mathf.Max(11, Mathf.FloorToInt(locationFont * (signWidth - 97 * s) / zoneText));
+        // World notices stack below the top-left pocket atlas, not over it.
+        if (_fieldHud != null) _fieldHud.OffsetTop = 162 * Mathf.Max(.73f, s);
+        // Reserve symmetric gutters so both the crest and the type are truly
+        // centered, even with the atlas on the left and the sky dial on the right.
+        float available = Mathf.Max(1, w - 2 * (gutter + 212 * s));
+        float padding = Mathf.Min(64 * s, available * .18f);
+        int locationFont = Mathf.Max(12, Mathf.RoundToInt(24 * s));
+        float zoneText = SkyDialSkin.Serif.GetStringSize(_env_line.Text, HorizontalAlignment.Center, -1f, locationFont).X;
+        while (zoneText > available - padding && locationFont > 11)
+            zoneText = SkyDialSkin.Serif.GetStringSize(_env_line.Text, HorizontalAlignment.Center, -1f, --locationFont).X;
+        float signWidth = Mathf.Min(available, Mathf.Max(242 * s, zoneText + padding));
         _env_line.AddThemeFontSizeOverride("font_size", locationFont);
-        Place(_env_pill, gutter, 25 * s, signWidth, 65 * s);
-        Place(_zoneBrush, 27 * s, 9 * s, signWidth - 27 * s, 49 * s);
-        Place(_zoneIllustration, 0, 0, 78 * s, 61 * s);
-        Place(_env_line, 82 * s, 9 * s, signWidth - 97 * s, 47 * s);
+        Place(_env_pill, (w - signWidth) * .5f, 14 * s, signWidth, 83 * s);
+        Place(_zoneBrush, 0, 31 * s, signWidth, 51 * s);
+        Place(_zoneIllustration, (signWidth - 62 * s) * .5f, 0, 62 * s, 42 * s);
+        Place(_env_line, 0, 32 * s, signWidth, 49 * s);
 
         float dialX = w - gutter - 198 * s;
         Place(_dialCrescent, dialX, 18 * s, 104 * s, 103 * s);
@@ -157,21 +193,24 @@ public partial class SlimeHud
             _settings_btn.OffsetTop = 99 * s;
             _settings_btn.OffsetBottom = 138 * s;
         }
+    }
 
-        int hintSize = Mathf.Clamp(Mathf.RoundToInt(14 * s), 12, 15);
-        _jumpKey.AddThemeFontSizeOverride("font_size", hintSize);
-        foreach (var chip in _moveKeys) chip.AddThemeFontSizeOverride("font_size", hintSize);
-        Place(_hintCard, gutter, h - Mathf.Max(41 * s, 35), 1, 26);
+    private static string LocationIllustration(string label)
+    {
+        const StringComparison match = StringComparison.OrdinalIgnoreCase;
+        if (label.Equals("Skeleton Crypt Entrance", match) || label.StartsWith("Skeleton Catacombs", match))
+            return "catacombs";
+        if (label.Contains("Crystal Cave Interior", match))
+            return "waterfall";
+        if (label.Contains("Cave", match) || label.Contains("Warren", match)
+            || label.Contains("Crypt", match) || label.Contains("Catacomb", match))
+            return "crystal";
+        return "meadow";
     }
 
     private void SetSkyLocation(string label)
     {
-        if (!_desktopSkyDial) return;
-        string art = label.Contains("Crystal Cave Interior", StringComparison.OrdinalIgnoreCase) ? "waterfall" :
-            label.Contains("Cave", StringComparison.OrdinalIgnoreCase) || label.Contains("Crypt", StringComparison.OrdinalIgnoreCase)
-                || label.Contains("Catacomb", StringComparison.OrdinalIgnoreCase) || label.Contains("Warren", StringComparison.OrdinalIgnoreCase)
-                ? "crystal" : "meadow";
-        _zoneIllustration.Texture = SkyDialSkin.Art(art);
+        _zoneIllustration.Texture = SkyDialSkin.Art(LocationIllustration(label));
         LayoutSkyDial();
     }
 
@@ -189,7 +228,6 @@ public partial class SlimeHud
 
     private void SetSkyDeathStyle(CenterContainer center)
     {
-        if (!_desktopSkyDial) return;
         SkyDialSkin.Panel(center.GetNodeOrNull<PanelContainer>("DeathCard"), 34, 28);
         SkyDialSkin.Title(_death_title_label, new Color("eed2b5"));
         SkyDialSkin.Title(_death_reason_label, SkyDialSkin.Cream);
