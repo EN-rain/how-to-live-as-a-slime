@@ -566,6 +566,19 @@ func _start_loading() -> void:
 	if loading_status_lbl:
 		loading_status_lbl.text = "Loading..."
 
+	# On Android, avoid multi-threaded Vulkan/texture ResourceLoader stalls/OOM around 93%
+	if OS.get_name() == "Android":
+		set_process(false)
+		_is_loading = false
+		if loading_bar:
+			loading_bar.value = 100.0
+		if loading_status_lbl:
+			loading_status_lbl.text = "Loading world..."
+		await get_tree().process_frame
+		await get_tree().process_frame
+		get_tree().change_scene_to_file(game_scene_path)
+		return
+
 	var err := ResourceLoader.load_threaded_request(game_scene_path)
 	if err != OK:
 		get_tree().change_scene_to_file(game_scene_path)
@@ -610,6 +623,7 @@ func _update_loading(delta: float) -> void:
 		_is_loading = false
 		set_process(false)
 
+		await get_tree().process_frame
 		var packed_res := ResourceLoader.load_threaded_get(game_scene_path) as PackedScene
 		if packed_res != null:
 			get_tree().change_scene_to_packed(packed_res)

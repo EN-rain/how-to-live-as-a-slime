@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://c1ihjsh78wuub"
 path.s3tc="res://.godot/imported/rogue_texture.png-5627c29b9771d3225d57a6e6ebc3bf7d.s3tc.ctex"
+path.etc2="res://.godot/imported/rogue_texture.png-5627c29b9771d3225d57a6e6ebc3bf7d.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/npcs/rogue_texture.png"
-dest_files=["res://.godot/imported/rogue_texture.png-5627c29b9771d3225d57a6e6ebc3bf7d.s3tc.ctex"]
+dest_files=["res://.godot/imported/rogue_texture.png-5627c29b9771d3225d57a6e6ebc3bf7d.s3tc.ctex", "res://.godot/imported/rogue_texture.png-5627c29b9771d3225d57a6e6ebc3bf7d.etc2.ctex"]
 
 [params]
 

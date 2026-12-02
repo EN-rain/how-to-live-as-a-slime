@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://biysskrqevu6y"
 path.s3tc="res://.godot/imported/colormap.png-0ee3aa11765e2de7a2104bb261b9ffeb.s3tc.ctex"
+path.etc2="res://.godot/imported/colormap.png-0ee3aa11765e2de7a2104bb261b9ffeb.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/fishing/Textures/colormap.png"
-dest_files=["res://.godot/imported/colormap.png-0ee3aa11765e2de7a2104bb261b9ffeb.s3tc.ctex"]
+dest_files=["res://.godot/imported/colormap.png-0ee3aa11765e2de7a2104bb261b9ffeb.s3tc.ctex", "res://.godot/imported/colormap.png-0ee3aa11765e2de7a2104bb261b9ffeb.etc2.ctex"]
 
 [params]
 

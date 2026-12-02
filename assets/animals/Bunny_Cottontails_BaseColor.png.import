@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://ybw6cpl7qv3s"
 path.s3tc="res://.godot/imported/Bunny_Cottontails_BaseColor.png-383956bda805f5f80eb94b6f70b75cf5.s3tc.ctex"
+path.etc2="res://.godot/imported/Bunny_Cottontails_BaseColor.png-383956bda805f5f80eb94b6f70b75cf5.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/animals/Bunny_Cottontails_BaseColor.png"
-dest_files=["res://.godot/imported/Bunny_Cottontails_BaseColor.png-383956bda805f5f80eb94b6f70b75cf5.s3tc.ctex"]
+dest_files=["res://.godot/imported/Bunny_Cottontails_BaseColor.png-383956bda805f5f80eb94b6f70b75cf5.s3tc.ctex", "res://.godot/imported/Bunny_Cottontails_BaseColor.png-383956bda805f5f80eb94b6f70b75cf5.etc2.ctex"]
 
 [params]
 

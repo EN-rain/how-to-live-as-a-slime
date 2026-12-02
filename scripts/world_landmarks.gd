@@ -60,6 +60,12 @@ const WOLF_GROVE_RADIUS := 105.0
 const WOLF_TERRITORY_RADIUS := 54.0
 const WOLF_LEASH_RADIUS := 105.0
 
+## Cozy Empty-Biome Scenic Spots (Goal-Free Exploration)
+const ALPINE_HOTSPRING_CENTER := Vector2(12.0, -760.0)
+const MESA_OASIS_CENTER := Vector2(-920.0, -110.0)
+static var shipwreck_cove_xz: Vector2 = Vector2(1060.0, 2260.0)
+static var roadside_poi_spots: Array[Vector2] = []
+
 ## Spider Sticky Ground Web patches inside Webwood Forest (populated at runtime by TerritoryBuilder)
 ## Each entry: {"xz": Vector2, "radius": float}
 static var sticky_web_zones: Array[Dictionary] = []
@@ -185,6 +191,63 @@ static func apply_landmark_terrain_grading(x: float, z: float, base_h: float, we
 			var ridge_env := clampf(maxf(north_arc, flank_spurs * 0.75), 0.0, 1.0) * _smoothstep(15.0, 26.0, d_wf) * (1.0 - _smoothstep(38.0, 60.0, d_wf))
 			h += ridge_env * (5.2 + 1.8 * sin(x * 0.14 + z * 0.11))
 
+	# 5. Northern Alpine Hot Springs 3-Step Cascade Terrace + NW/NE Horseshoe Ridge (12, -760)
+	if absf(x - ALPINE_HOTSPRING_CENTER.x) < 86.0 and absf(z - ALPINE_HOTSPRING_CENTER.y) < 86.0:
+		var rel_hs := Vector2(x - ALPINE_HOTSPRING_CENTER.x, z - ALPINE_HOTSPRING_CENTER.y)
+		var d_hs := rel_hs.length()
+		if d_hs < 82.0:
+			var cascade_u := rel_hs.dot(Vector2(0.7071, 0.7071)) # NW (-20) -> SE (+20)
+			# 3 distinct level step terraces kept safely below pine tree-line (70.6m..75.8m)
+			var step_h := 73.0 + 2.8 * (1.0 - _smoothstep(-8.5, -5.5, cascade_u)) - 2.4 * _smoothstep(5.5, 8.5, cascade_u)
+			# Carve sunken travertine pool pockets so water sits inside real basins
+			var d_up := Vector2(rel_hs.x + 9.2, rel_hs.y + 9.2).length()
+			var d_mid := rel_hs.length()
+			var d_lo := Vector2(rel_hs.x - 8.6, rel_hs.y - 8.6).length()
+			step_h -= 0.58 * (1.0 - _smoothstep(2.6, 4.2, d_up))
+			step_h -= 0.68 * (1.0 - _smoothstep(4.8, 7.2, d_mid))
+			step_h -= 0.58 * (1.0 - _smoothstep(2.8, 4.5, d_lo))
+			var hs_t := 1.0 - _smoothstep(28.0, 82.0, d_hs)
+			h = lerpf(h, step_h, hs_t)
+			# Natural horseshoe cliff amphitheater wrapping NW & NE behind upper terrace (leaving SE view open)
+			if d_hs > 16.5 and d_hs < 72.0:
+				var back_arc := _smoothstep(-10.0, -26.0, cascade_u)
+				var ridge_w := back_arc * _smoothstep(16.5, 28.0, d_hs) * (1.0 - _smoothstep(48.0, 72.0, d_hs))
+				h += ridge_w * (6.2 + 1.4 * sin(x * 0.13 - z * 0.11))
+
+	# 6. Western Amber Mesa Oasis Box-Canyon Wadi & NW Curved Escarpment (-920, -110)
+	if absf(x - MESA_OASIS_CENTER.x) < 82.0 and absf(z - MESA_OASIS_CENTER.y) < 82.0:
+		var rel_oa := Vector2(x - MESA_OASIS_CENTER.x, z - MESA_OASIS_CENTER.y)
+		var d_oa := rel_oa.length()
+		if d_oa < 78.0:
+			var along := rel_oa.dot(Vector2(0.80, -0.60)) # SW -> NE wadi stream axis
+			var across := rel_oa.dot(Vector2(0.60, 0.80)) # NW (-) -> SE (+)
+			var wadi_meander := across - 1.6 * sin(along * 0.14)
+			var wadi_dip := 1.65 * (1.0 - _smoothstep(5.5, 11.2, absf(wadi_meander))) * (1.0 - _smoothstep(11.0, 21.0, absf(along)))
+			var oa_t := 1.0 - _smoothstep(24.0, 78.0, d_oa)
+			h = lerpf(h, 46.0 - wadi_dip, oa_t)
+			# Curved flat-topped desert mesa escarpment wrapping the North & West sides (leaving SE open)
+			if d_oa > 16.5 and d_oa < 72.0:
+				var cliff_side := _smoothstep(-9.0, -21.0, across)
+				var plateau_env := cliff_side * _smoothstep(16.5, 25.5, d_oa) * (1.0 - _smoothstep(46.0, 72.0, d_oa))
+				h += plateau_env * (10.5 + 1.2 * cos(x * 0.09 + z * 0.12))
+
+	# 7. Coastal Shipwreck Cove NW Basalt Headland Promontory & Tide Pool Pockets
+	if shipwreck_cove_xz != Vector2.ZERO and absf(x - shipwreck_cove_xz.x) < 52.0 and absf(z - shipwreck_cove_xz.y) < 52.0:
+		var theta_sw := atan2(2260.0, 1060.0)
+		var tang_sw := Vector2(-sin(theta_sw), cos(theta_sw))
+		var outw_sw := Vector2(cos(theta_sw), sin(theta_sw))
+		var prom_c := shipwreck_cove_xz - tang_sw * 17.5 - outw_sw * 11.5
+		var d_prom := Vector2(x - prom_c.x, z - prom_c.y).length()
+		if d_prom < 24.0:
+			var prom_w := 1.0 - _smoothstep(6.0, 24.0, d_prom)
+			h += prom_w * (4.2 + 0.8 * sin(x * 0.18 + z * 0.16))
+		var tp_a := shipwreck_cove_xz - tang_sw * 11.2 + outw_sw * 2.4
+		var tp_b := shipwreck_cove_xz - tang_sw * 6.8 + outw_sw * 3.8
+		var tp_a_w := 1.0 - _smoothstep(2.4, 4.5, Vector2(x - tp_a.x, z - tp_a.y).length())
+		var tp_b_w := 1.0 - _smoothstep(2.0, 3.8, Vector2(x - tp_b.x, z - tp_b.y).length())
+		h = lerpf(h, 0.08, tp_a_w * 0.85)
+		h = lerpf(h, 0.08, tp_b_w * 0.85)
+
 	return h
 
 
@@ -199,10 +262,15 @@ static func is_quad_in_extra_cutout(v00: Vector3, v10: Vector3, v01: Vector3, v1
 	return false
 
 
+static var _road_seg_cache: Dictionary = {}
+
 ## Excludes surface trees, rocks, vegetation, and grass from cave cutouts, entry paths,
 ## continent dirt trails, and Wolf/Spider inner cores.
 static func get_world_road_segments(webwood_center: Vector2 = SPIDER_FOREST_CENTER) -> Array[Array]:
-	return [
+	var cached = _road_seg_cache.get(webwood_center)
+	if cached != null:
+		return cached
+	var segs: Array[Array] = [
 		# 1. Central Basin South Edge -> Crystal Cave Mouth
 		[Vector2(-6.0, -17.0), Vector2(-16.0, -28.0)],
 		[Vector2(-16.0, -28.0), Vector2(-20.0, -38.0)],
@@ -226,29 +294,79 @@ static func get_world_road_segments(webwood_center: Vector2 = SPIDER_FOREST_CENT
 		[Vector2(18.0, -14.0), Vector2(150.0, -125.0)],
 		[Vector2(150.0, -125.0), Vector2(286.0, -218.0)],
 		[Vector2(286.0, -218.0), WOLF_CRAG_CENTER],
+		# 6. Northern Spur Trail: Foothill Fork -> Alpine Hot Springs South Approach
+		[Vector2(150.0, -125.0), Vector2(82.0, -390.0)],
+		[Vector2(82.0, -390.0), Vector2(28.0, -610.0)],
+		[Vector2(28.0, -610.0), Vector2(16.0, -738.0)],
+		# 7. Western Caravan Spur: Crypt Road -> Amber Mesa Oasis SE Canyon Mouth
+		[Vector2(-530.0, 316.0), Vector2(-685.0, 165.0)],
+		[Vector2(-685.0, 165.0), Vector2(-815.0, 18.0)],
+		[Vector2(-815.0, 18.0), Vector2(-898.0, -88.0)],
+	]
+	_road_seg_cache[webwood_center] = segs
+	return segs
+
+
+static func get_roadside_turnout_candidates() -> Array[Vector2]:
+	return [
+		Vector2(-62.0, 92.0),    # 0: Spawn -> Webwood Wayfarer Layby
+		Vector2(-175.0, 212.0),  # 1: Mid Spawn -> Webwood Trader Layby
+		Vector2(108.0, 96.0),    # 2: Spawn -> Rat Swamp Wayside Milestone
+		Vector2(292.0, 310.0),   # 3: Swamp Road Wayfarer Layby
+		Vector2(102.0, -78.0),   # 4: Spawn -> Wolf Foothill Trader Layby
+		Vector2(-525.0, 326.0),  # 5: Western Crypt Trail Wayside Milestone
 	]
 
 
-static func _seg_dist_2d(p: Vector2, a: Vector2, b: Vector2) -> float:
+static func get_closest_road_frame(xz: Vector2, webwood_center: Vector2 = SPIDER_FOREST_CENTER) -> Dictionary:
+	var best_d := 1e6
+	var best_closest := xz
+	var best_dir := Vector2(1.0, 0.0)
+	for seg: Array in get_world_road_segments(webwood_center):
+		var a: Vector2 = seg[0]
+		var b: Vector2 = seg[1]
+		var ab := b - a
+		var l2 := ab.length_squared()
+		var t := clampf((xz - a).dot(ab) / maxf(l2, 1e-6), 0.0, 1.0)
+		var c := a + ab * t
+		var d := xz.distance_to(c)
+		if d < best_d:
+			best_d = d
+			best_closest = c
+			best_dir = ab.normalized() if l2 > 1e-6 else Vector2(1.0, 0.0)
+	var normal := xz - best_closest
+	if normal.length_squared() < 1e-4:
+		normal = Vector2(-best_dir.y, best_dir.x)
+	else:
+		normal = normal.normalized()
+	return {
+		"point": best_closest,
+		"tangent": best_dir,
+		"normal": normal,
+		"dist": best_d,
+	}
+
+
+static func _seg_dist_sq_2d(p: Vector2, a: Vector2, b: Vector2) -> float:
 	var ab := b - a
 	var l2 := ab.length_squared()
 	if l2 <= 1e-6:
-		return p.distance_to(a)
+		return p.distance_squared_to(a)
 	var t := clampf((p - a).dot(ab) / l2, 0.0, 1.0)
-	return p.distance_to(a + ab * t)
+	return p.distance_squared_to(a + ab * t)
 
 
 static func min_dist_to_world_road(x: float, z: float, webwood_center: Vector2 = SPIDER_FOREST_CENTER) -> float:
-	# Quick spatial bounding box around all continent trails
-	if x < -840.0 or x > 480.0 or z < -260.0 or z > 505.0:
+	# Spatial bounding box covering all continent trails including Northern & Western spurs
+	if x < -940.0 or x > 480.0 or z < -765.0 or z > 505.0:
 		return 1e6
 	var p := Vector2(x, z)
-	var d_min := 1e6
+	var d2_min := 1e12
 	for seg: Array in get_world_road_segments(webwood_center):
-		var d := _seg_dist_2d(p, seg[0] as Vector2, seg[1] as Vector2)
-		if d < d_min:
-			d_min = d
-	return d_min
+		var d2 := _seg_dist_sq_2d(p, seg[0] as Vector2, seg[1] as Vector2)
+		if d2 < d2_min:
+			d2_min = d2
+	return sqrt(d2_min)
 
 
 ## Pushes a roadside prop/waystone position out to at least `min_clearance` meters from the nearest road centerline.
@@ -325,6 +443,29 @@ static func is_in_landmark_exclusion(x: float, z: float, is_grass: bool = false,
 		if d_road < road_clear:
 			return true
 
+	# Cozy Empty-Biome Scenic Spots & Roadside Turnouts (directional elongated clearances)
+	var rel_hs_ex := Vector2(x - ALPINE_HOTSPRING_CENTER.x, z - ALPINE_HOTSPRING_CENTER.y)
+	if absf(rel_hs_ex.x) < 32.0 and absf(rel_hs_ex.y) < 32.0:
+		var hs_along := rel_hs_ex.dot(Vector2(0.7071, 0.7071))
+		var hs_perp := rel_hs_ex.dot(Vector2(-0.7071, 0.7071))
+		var hs_ell := Vector2(hs_along / 20.5, hs_perp / 12.5).length()
+		if (not is_grass and hs_ell < 1.45) or (is_grass and hs_ell < 0.96):
+			return true
+	var rel_oa_ex := Vector2(x - MESA_OASIS_CENTER.x, z - MESA_OASIS_CENTER.y)
+	if absf(rel_oa_ex.x) < 32.0 and absf(rel_oa_ex.y) < 32.0:
+		var oa_along := rel_oa_ex.dot(Vector2(0.80, -0.60))
+		var oa_perp := rel_oa_ex.dot(Vector2(0.60, 0.80))
+		var oa_ell := Vector2(oa_along / 20.0, oa_perp / 12.0).length()
+		if (not is_grass and oa_ell < 1.50) or (is_grass and oa_ell < 0.96):
+			return true
+	var d_sw_ex := Vector2(x - shipwreck_cove_xz.x, z - shipwreck_cove_xz.y).length()
+	if (not is_grass and d_sw_ex < 28.0) or (is_grass and d_sw_ex < 14.5):
+		return true
+	for poi_xz in roadside_poi_spots:
+		var d_poi := Vector2(x - poi_xz.x, z - poi_xz.y).length()
+		if (not is_grass and d_poi < 9.5) or (is_grass and d_poi < 5.2):
+			return true
+
 	return false
 
 
@@ -338,7 +479,18 @@ static func is_in_extra_subdiv_box(x0: float, x1: float, z0: float, z1: float) -
 	var in_spider := x1 > -445.0 and x0 < -375.0 and z1 > 445.0 and z0 < 515.0
 	if in_spider:
 		return true
-	return x1 > 230.0 and x0 < 350.0 and z1 > -305.0 and z0 < -180.0
+	var in_wolf := x1 > 230.0 and x0 < 350.0 and z1 > -305.0 and z0 < -180.0
+	if in_wolf:
+		return true
+	var in_hotsprings := x1 > (ALPINE_HOTSPRING_CENTER.x - 62.0) and x0 < (ALPINE_HOTSPRING_CENTER.x + 62.0) and z1 > (ALPINE_HOTSPRING_CENTER.y - 62.0) and z0 < (ALPINE_HOTSPRING_CENTER.y + 62.0)
+	if in_hotsprings:
+		return true
+	var in_oasis := x1 > (MESA_OASIS_CENTER.x - 62.0) and x0 < (MESA_OASIS_CENTER.x + 62.0) and z1 > (MESA_OASIS_CENTER.y - 62.0) and z0 < (MESA_OASIS_CENTER.y + 62.0)
+	if in_oasis:
+		return true
+	if shipwreck_cove_xz != Vector2.ZERO:
+		return x1 > (shipwreck_cove_xz.x - 45.0) and x0 < (shipwreck_cove_xz.x + 45.0) and z1 > (shipwreck_cove_xz.y - 45.0) and z0 < (shipwreck_cove_xz.y + 45.0)
+	return false
 
 
 # ==============================================================================
@@ -531,6 +683,12 @@ static func describe_zone(pos: Vector3, overworld_h: float, webwood_center: Vect
 			return "Crystal Cave Skylight Hill"
 	if Vector2(pos.x, pos.z).length() <= 140.0:
 		return "Spawn Meadow & Forest"
+	if Vector2(pos.x - ALPINE_HOTSPRING_CENTER.x, pos.z - ALPINE_HOTSPRING_CENTER.y).length() <= 55.0:
+		return "Alpine Hot Springs"
+	if Vector2(pos.x - MESA_OASIS_CENTER.x, pos.z - MESA_OASIS_CENTER.y).length() <= 60.0:
+		return "Amber Mesa Oasis"
+	if Vector2(pos.x - shipwreck_cove_xz.x, pos.z - shipwreck_cove_xz.y).length() <= 75.0:
+		return "Shipwreck Cove & Tide Pools"
 	if pos.z < -450.0:
 		return "Northern Alpine Foothills"
 	if pos.x < -450.0:

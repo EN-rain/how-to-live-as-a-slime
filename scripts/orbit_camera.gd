@@ -66,6 +66,9 @@ var _last_written_phi := 1.18
 var _last_written_radius := 5.4
 var _faded_occluders: Dictionary = {}
 var _occluder_group_cache: Dictionary = {}
+var _touch_points: Dictionary = {}
+var _orbit_touch_idx: int = -1
+var _last_pinch_dist: float = 0.0
 
 
 func _ready() -> void:
@@ -86,6 +89,9 @@ func _ready() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		_dragging = false
+		_touch_points.clear()
+		_orbit_touch_idx = -1
+		_last_pinch_dist = 0.0
 		_ang_vel_theta = 0.0
 		_ang_vel_phi = 0.0
 		_frame_drag_theta = 0.0
@@ -119,6 +125,53 @@ func snap_to_follow() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if follow == null or follow.is_dead or _is_hud_menu_open():
 		_dragging = false
+		_touch_points.clear()
+		_orbit_touch_idx = -1
+		_last_pinch_dist = 0.0
+		return
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if st.pressed:
+			_touch_points[st.index] = st.position
+			if _touch_points.size() == 1:
+				_orbit_touch_idx = st.index
+				_last_pinch_dist = 0.0
+				_ang_vel_theta = 0.0
+				_ang_vel_phi = 0.0
+			elif _touch_points.size() >= 2:
+				_orbit_touch_idx = -1
+				var pts := _touch_points.values()
+				_last_pinch_dist = (pts[0] as Vector2).distance_to(pts[1] as Vector2)
+		else:
+			_touch_points.erase(st.index)
+			if st.index == _orbit_touch_idx:
+				_orbit_touch_idx = -1
+			if _touch_points.size() == 1:
+				_orbit_touch_idx = int(_touch_points.keys()[0])
+				_last_pinch_dist = 0.0
+			elif _touch_points.size() < 2:
+				_last_pinch_dist = 0.0
+		return
+	elif event is InputEventScreenDrag:
+		var sd := event as InputEventScreenDrag
+		_touch_points[sd.index] = sd.position
+		if _touch_points.size() >= 2:
+			var pts := _touch_points.values()
+			var dist := (pts[0] as Vector2).distance_to(pts[1] as Vector2)
+			if _last_pinch_dist > 1.0:
+				var delta_px := dist - _last_pinch_dist
+				_zoom(-delta_px * 0.014)
+			_last_pinch_dist = dist
+		elif sd.index == _orbit_touch_idx or _orbit_touch_idx == -1:
+			_orbit_touch_idx = sd.index
+			var d_theta := -clampf(sd.relative.x * drag_sensitivity * 1.15, -0.35, 0.35)
+			var y_dir := 1.0 if invert_y else -1.0
+			var d_phi := clampf(sd.relative.y * drag_sensitivity * 1.15 * y_dir, -0.35, 0.35)
+			_target_theta += d_theta
+			var prev_phi := _target_phi
+			_target_phi = clampf(_target_phi + d_phi, min_phi, max_phi)
+			_frame_drag_theta += d_theta
+			_frame_drag_phi += (_target_phi - prev_phi)
 		return
 	if event.is_action_pressed("orbit_drag") or (event is InputEventMouseButton and (event.button_index == MOUSE_BUTTON_RIGHT or event.button_index == MOUSE_BUTTON_MIDDLE) and event.pressed):
 		_dragging = true

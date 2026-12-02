@@ -13,6 +13,7 @@ const VillageBuilder = preload("res://terrain/village_builder.gd")
 const WorldLandmarks = preload("res://scripts/world_landmarks.gd")
 const DungeonCaveBuilder = preload("res://scripts/dungeon_cave_builder.gd")
 const TerritoryBuilder = preload("res://scripts/territory_builder.gd")
+const CozyBiomesBuilder = preload("res://scripts/cozy_biomes_builder.gd")
 const WebwoodRegion = preload("res://regions/webwood/webwood_region.gd")
 const WebwoodProfile = preload("res://regions/webwood/webwood_profile.gd")
 const RegionalScatterProfile = preload("res://terrain/resources/regional_scatter_profile.gd")
@@ -508,7 +509,13 @@ func _apply_webwood_shader_uniforms(mat: ShaderMaterial, layout: Dictionary) -> 
 	mat.set_shader_parameter("u_webwood_trail_bend", layout.get("trail_bend", WorldLandmarks.SPIDER_TRAIL_BEND))
 
 
+var _android_build_in_progress: bool = false
+var _android_build_gen: int = 0
+
+
 func rebuild() -> void:
+	_android_build_gen += 1
+	_android_build_in_progress = false
 	_setup_noise()
 	_webwood_layout = get_webwood_layout()
 	var terrain_node := get_node_or_null("Terrain") as MeshInstance3D
@@ -535,16 +542,21 @@ func rebuild() -> void:
 	var rocks_node := get_node_or_null("Rocks") as Node3D
 	var veg_node := get_node_or_null("Vegetation") as Node3D
 
+	if not Engine.is_editor_hint():
+		var theta_sw := atan2(2260.0, 1060.0)
+		var r_sw := _find_shoreline_radius(theta_sw) - 6.0
+		WorldLandmarks.shipwreck_cove_xz = Vector2(cos(theta_sw), sin(theta_sw)) * r_sw
+		WorldLandmarks.roadside_poi_spots.clear()
+		var web_c_init := get_webwood_center()
+		for cand in WorldLandmarks.get_roadside_turnout_candidates():
+			var fr := WorldLandmarks.get_closest_road_frame(cand, web_c_init)
+			WorldLandmarks.roadside_poi_spots.append((fr["point"] as Vector2) + (fr["normal"] as Vector2) * 5.6)
+
 	if terrain_node != null:
 		terrain_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_build_terrain_mesh(terrain_node)
 		if not Engine.is_editor_hint():
 			_build_terrain_occluder()
-
-	VillageBuilder.ensure_dock_layout(self)
-
-	if water_node != null:
-		_build_water_mesh(water_node)
 
 	_cached_grass_data.clear()
 	_cached_regional_grass_data.clear()
@@ -554,6 +566,20 @@ func rebuild() -> void:
 		if settings_r != null:
 			var q_idx_r := clampi(int(settings_r.get_value("graphics", "quality_preset", 0)), 0, SlimeSettings.QUALITY_PRESETS.size() - 1)
 			_active_grass_vis_end = clampf(float(SlimeSettings.QUALITY_PRESETS[q_idx_r].get("vis_grass", 160.0)) * 0.56, 28.0, 95.0)
+
+	if not Engine.is_editor_hint() and OS.get_name() == "Android":
+		_build_cave()
+		_android_build_in_progress = true
+		_finish_android_rebuild(_android_build_gen, water_node, grass_node, wispy_node, trees_node, rocks_node, veg_node)
+		return
+
+	_build_cozy_biomes()
+
+	VillageBuilder.ensure_dock_layout(self)
+
+	if water_node != null:
+		_build_water_mesh(water_node)
+
 	if grass_node != null:
 		grass_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_build_grass_multimesh(grass_node)
@@ -577,6 +603,68 @@ func rebuild() -> void:
 	_build_landmarks()
 
 
+func _finish_android_rebuild(
+	build_gen: int,
+	water_node: MeshInstance3D,
+	grass_node: MultiMeshInstance3D,
+	wispy_node: MultiMeshInstance3D,
+	trees_node: Node3D,
+	rocks_node: Node3D,
+	veg_node: Node3D
+) -> void:
+	await get_tree().process_frame
+	if not is_inside_tree() or build_gen != _android_build_gen:
+		return
+	_build_cozy_biomes()
+	VillageBuilder.ensure_dock_layout(self)
+	if is_instance_valid(water_node):
+		_build_water_mesh(water_node)
+
+	await get_tree().process_frame
+	if not is_inside_tree() or build_gen != _android_build_gen:
+		return
+	if is_instance_valid(grass_node):
+		grass_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_build_grass_multimesh(grass_node)
+
+	await get_tree().process_frame
+	if not is_inside_tree() or build_gen != _android_build_gen:
+		return
+	if is_instance_valid(wispy_node):
+		wispy_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_build_grass_wispy_multimesh(wispy_node)
+
+	await get_tree().process_frame
+	if not is_inside_tree() or build_gen != _android_build_gen:
+		return
+	if is_instance_valid(trees_node):
+		_build_trees(trees_node)
+
+	await get_tree().process_frame
+	if not is_inside_tree() or build_gen != _android_build_gen:
+		return
+	if is_instance_valid(rocks_node):
+		_build_rocks(rocks_node)
+
+	await get_tree().process_frame
+	if not is_inside_tree() or build_gen != _android_build_gen:
+		return
+	if is_instance_valid(veg_node):
+		_build_vegetation(veg_node)
+
+	await get_tree().process_frame
+	if not is_inside_tree() or build_gen != _android_build_gen:
+		return
+	_build_mountain_fog()
+	_build_village()
+
+	await get_tree().process_frame
+	if not is_inside_tree() or build_gen != _android_build_gen:
+		return
+	_build_landmarks()
+	_android_build_in_progress = false
+
+
 func _build_village() -> void:
 	if Engine.is_editor_hint():
 		return
@@ -592,6 +680,17 @@ func _ensure_region_node(node_name: String, scene_res: PackedScene) -> Node:
 			n.name = node_name
 			add_child(n)
 	return n
+
+
+func _build_cozy_biomes() -> void:
+	if Engine.is_editor_hint():
+		return
+	var cozy_b := get_node_or_null("CozyBiomes") as CozyBiomesBuilder
+	if cozy_b == null:
+		cozy_b = CozyBiomesBuilder.new()
+		cozy_b.name = "CozyBiomes"
+		add_child(cozy_b)
+	cozy_b.build_all(self)
 
 
 func _build_landmarks() -> void:
@@ -824,7 +923,11 @@ func _grid_to_world(u: float, half: float) -> float:
 
 
 func _get_active_subdivisions() -> int:
-	return editor_subdivisions if Engine.is_editor_hint() else terrain_subdivisions
+	if Engine.is_editor_hint():
+		return editor_subdivisions
+	if OS.get_name() == "Android":
+		return mini(terrain_subdivisions, 128)
+	return terrain_subdivisions
 
 
 func _ensure_grid_coords() -> void:
@@ -865,6 +968,8 @@ const CAVE_SUBDIV_Z_MAX := -30.0
 func _get_cave_cell_subdiv(n: int) -> int:
 	if n < 96:
 		return 1
+	if OS.get_name() == "Android":
+		return 4
 	return 8
 
 
@@ -1051,8 +1156,9 @@ func sample_spawn_floor_y(x: float, z: float, est_foot_y: float) -> float:
 
 
 func _build_terrain_mesh_cache_sig(n: int) -> String:
-	return "tm_v8|%d|%.1f|%d|%.1f|%.1f|%.1f|%.1f|%.2f|%.2f|%.2f|%d|%s|%s|%s|%s" % [
-		terrain_seed, terrain_size, n, continent_radius, flat_center_radius,
+	var lm_md5 := FileAccess.get_md5("res://scripts/world_landmarks.gd").left(8)
+	return "tm_v13|%s|%d|%.1f|%d|%.1f|%.1f|%.1f|%.1f|%.2f|%.2f|%.2f|%d|%s|%s|%s|%s" % [
+		lm_md5, terrain_seed, terrain_size, n, continent_radius, flat_center_radius,
 		valley_floor_height, seabed_depth, mountain_height_multiplier,
 		hills_height_multiplier, mesa_height_multiplier, collision_stride,
 		str(enable_cave), str(_webwood_layout.get("center", WorldLandmarks.SPIDER_FOREST_CENTER)),
@@ -1429,7 +1535,8 @@ func _build_terrain_mesh(terrain_node: MeshInstance3D) -> void:
 			cache_pack.set_meta("chunk_coords", cache_coords)
 			cache_pack.set_meta("chunk_aabbs", cache_aabbs)
 			cache_pack.set_meta("col_shape", built_col)
-			ResourceSaver.save(cache_pack, tcache_path, ResourceSaver.FLAG_COMPRESS)
+			var save_flags := 0 if OS.get_name() == "Android" else ResourceSaver.FLAG_COMPRESS
+			ResourceSaver.save(cache_pack, tcache_path, save_flags)
 
 
 func _build_low_mem_collision_shape(verts: PackedVector3Array, row_count: int, n: int) -> ConcavePolygonShape3D:
@@ -1533,8 +1640,9 @@ func _build_water_mesh(water_node: MeshInstance3D) -> void:
 	# Optimized seamless annular ocean mesh:
 	# Starts safely inland beneath solid highland terrain (r >= 1480m where h >= +20m, well outside cave)
 	# with dense coastal rings across 1480..3250m so steep peninsulas and deep coves never form cutoff chords.
-	var rings := 16 if Engine.is_editor_hint() else maxi(water_rings, 32)
-	var segments := 64 if Engine.is_editor_hint() else maxi(water_segments, 192)
+	var is_mob_rt := (OS.get_name() == "Android")
+	var rings := 16 if Engine.is_editor_hint() else (20 if is_mob_rt else maxi(water_rings, 32))
+	var segments := 64 if Engine.is_editor_hint() else (96 if is_mob_rt else maxi(water_segments, 192))
 	var r_out := ocean_outer_radius
 	var r_in := maxf(1480.0, continent_radius - 1120.0)
 	var r_coast_end := maxf(r_in + 600.0, continent_radius + 650.0)
@@ -1825,61 +1933,109 @@ func _sync_trail_map_to_material(tmat: ShaderMaterial) -> void:
 	var w_c: Vector2 = _webwood_layout.get("center", WorldLandmarks.SPIDER_FOREST_CENTER)
 	var w_s: Vector2 = _webwood_layout.get("trail_start", WorldLandmarks.SPIDER_TRAIL_START)
 	var w_b: Vector2 = _webwood_layout.get("trail_bend", WorldLandmarks.SPIDER_TRAIL_BEND)
-	var sig := "%d|%.1f,%.1f|%.1f,%.1f|%.1f,%.1f" % [terrain_seed, w_c.x, w_c.y, w_s.x, w_s.y, w_b.x, w_b.y]
+	var tres := 256 if OS.get_name() == "Android" else 512
+	var sig := "tm_road_v3|%d|%d|%.1f,%.1f|%.1f,%.1f|%.1f,%.1f" % [tres, terrain_seed, w_c.x, w_c.y, w_s.x, w_s.y, w_b.x, w_b.y]
 	if _trail_map_tex == null or _trail_map_sig != sig:
 		_trail_map_sig = sig
-		const TRES := 512
-		var segs: Array[Array] = [
-			[Vector2(-6.0, -17.0), Vector2(-16.0, -28.0)],
-			[Vector2(-6.0, 15.0), Vector2(-105.0, 140.0)],
-			[Vector2(-105.0, 140.0), Vector2(-220.0, 260.0)],
-			[Vector2(-220.0, 260.0), w_s],
-			[w_s, w_b],
-			[w_b, w_c],
-			[Vector2(12.0, 15.0), Vector2(215.0, 185.0)],
-			[Vector2(215.0, 185.0), Vector2(375.0, 442.0)],
-			[Vector2(375.0, 442.0), Vector2(460.0, 442.0)],
-			[Vector2(460.0, 442.0), Vector2(460.0, 490.0)],
-			[Vector2(460.0, 442.0), Vector2(460.0, 434.0)],
-			[w_s, Vector2(-530.0, 316.0)],
-			[Vector2(-530.0, 316.0), Vector2(-820.0, 344.0)],
-			[Vector2(-820.0, 344.0), Vector2(-820.0, 326.0)],
-			[Vector2(18.0, -14.0), Vector2(150.0, -125.0)],
-			[Vector2(150.0, -125.0), Vector2(286.0, -218.0)],
-			[Vector2(286.0, -218.0), Vector2(290.0, -240.0)],
-		]
-		var n_macro := FastNoiseLite.new()
-		n_macro.seed = terrain_seed + 313
-		n_macro.frequency = 0.025
-		var n_med := FastNoiseLite.new()
-		n_med.seed = terrain_seed + 617
-		n_med.frequency = 0.25
-		var rg := PackedByteArray()
-		rg.resize(TRES * TRES * 2)
-		var bx := grass_map_bounds.position.x
-		var bz := grass_map_bounds.position.y
-		var bw := grass_map_bounds.size.x
-		var bh := grass_map_bounds.size.y
-		for py in range(TRES):
-			var wz := bz + (float(py) / float(TRES - 1)) * bh
-			for px in range(TRES):
-				var wx := bx + (float(px) / float(TRES - 1)) * bw
-				var p := Vector2(wx, wz)
-				var d_path := 1e6
-				for s in segs:
-					d_path = minf(d_path, _seg_dist_2d(p, s[0] as Vector2, s[1] as Vector2))
-				var o := (py * TRES + px) * 2
-				if d_path < 8.5:
-					var wobble := n_macro.get_noise_2d(wx, wz) * 4.0 + n_med.get_noise_2d(wx, wz) * 1.6
-					var pd := d_path + wobble * 0.14
-					var tmask := 1.0 - smoothstep(2.2, 4.4, pd)
-					var rcore := 1.0 - smoothstep(0.6, 2.2, pd)
-					rg[o] = int(round(clampf(tmask, 0.0, 1.0) * 255.0))
-					rg[o + 1] = int(round(clampf(rcore, 0.0, 1.0) * 255.0))
-				else:
-					rg[o] = 0
-					rg[o + 1] = 0
-		var img := Image.create_from_data(TRES, TRES, false, Image.FORMAT_RG8, rg)
+		var tcache_path := ""
+		var loaded_rg := PackedByteArray()
+		if not Engine.is_editor_hint():
+			tcache_path = "user://cache/trail_map_%s.dat" % sig.md5_text().left(12)
+			if FileAccess.file_exists(tcache_path):
+				var f_in := FileAccess.open(tcache_path, FileAccess.READ)
+				if f_in != null:
+					var d = f_in.get_var(false)
+					f_in.close()
+					if d is Dictionary and String(d.get("sig", "")) == sig and int(d.get("res", 0)) == tres:
+						var cached_rg = d.get("rg", PackedByteArray())
+						if cached_rg is PackedByteArray and (cached_rg as PackedByteArray).size() == tres * tres * 2:
+							loaded_rg = cached_rg
+		if loaded_rg.is_empty():
+			var segs: Array[Array] = WorldLandmarks.get_world_road_segments(w_c).duplicate()
+			for cand in WorldLandmarks.get_roadside_turnout_candidates():
+				var fr := WorldLandmarks.get_closest_road_frame(cand, w_c)
+				var r_pt: Vector2 = fr["point"]
+				var r_tang: Vector2 = fr["tangent"]
+				var r_nrm: Vector2 = fr["normal"]
+				segs.append([r_pt + r_nrm * 2.0 - r_tang * 2.5, r_pt + r_nrm * 5.2 - r_tang * 0.8])
+				segs.append([r_pt + r_nrm * 5.2 - r_tang * 0.8, r_pt + r_nrm * 5.2 + r_tang * 2.2])
+				segs.append([r_pt + r_nrm * 5.2 + r_tang * 2.2, r_pt + r_nrm * 2.0 + r_tang * 4.2])
+			var n_macro := FastNoiseLite.new()
+			n_macro.seed = terrain_seed + 313
+			n_macro.frequency = 0.025
+			var n_med := FastNoiseLite.new()
+			n_med.seed = terrain_seed + 617
+			n_med.frequency = 0.25
+			var bx := grass_map_bounds.position.x
+			var bz := grass_map_bounds.position.y
+			var bw := grass_map_bounds.size.x
+			var bh := grass_map_bounds.size.y
+			var inv_bw := 1.0 / maxf(bw, 1.0)
+			var inv_bh := 1.0 / maxf(bh, 1.0)
+			var step_wx := bw / float(tres - 1)
+			var step_wz := bh / float(tres - 1)
+			var total := tres * tres
+			var d2_buf := PackedFloat32Array()
+			d2_buf.resize(total)
+			d2_buf.fill(1e12)
+			for s in segs:
+				var a: Vector2 = s[0]
+				var b: Vector2 = s[1]
+				var ab := b - a
+				var l2 := ab.length_squared()
+				var min_wx := minf(a.x, b.x) - 9.0
+				var max_wx := maxf(a.x, b.x) + 9.0
+				var min_wz := minf(a.y, b.y) - 9.0
+				var max_wz := maxf(a.y, b.y) + 9.0
+				var px0 := clampi(int(floor(((min_wx - bx) * inv_bw) * float(tres - 1))), 0, tres - 1)
+				var px1 := clampi(int(ceil(((max_wx - bx) * inv_bw) * float(tres - 1))), 0, tres - 1)
+				var py0 := clampi(int(floor(((min_wz - bz) * inv_bh) * float(tres - 1))), 0, tres - 1)
+				var py1 := clampi(int(ceil(((max_wz - bz) * inv_bh) * float(tres - 1))), 0, tres - 1)
+				var inv_l2 := 1.0 / maxf(l2, 1e-6)
+				for py in range(py0, py1 + 1):
+					var wz := bz + float(py) * step_wz
+					var row_off := py * tres
+					for px in range(px0, px1 + 1):
+						var wx := bx + float(px) * step_wx
+						var p := Vector2(wx, wz)
+						var d2: float
+						if l2 <= 1e-6:
+							d2 = p.distance_squared_to(a)
+						else:
+							var t := clampf((p - a).dot(ab) * inv_l2, 0.0, 1.0)
+							d2 = p.distance_squared_to(a + ab * t)
+						var idx := row_off + px
+						if d2 < d2_buf[idx]:
+							d2_buf[idx] = d2
+			loaded_rg.resize(total * 2)
+			for py in range(tres):
+				var wz := bz + float(py) * step_wz
+				var row_off := py * tres
+				for px in range(tres):
+					var idx := row_off + px
+					var o := idx * 2
+					var d2 := d2_buf[idx]
+					if d2 < 72.25:
+						var wx := bx + float(px) * step_wx
+						var d_path := sqrt(d2)
+						var wobble := n_macro.get_noise_2d(wx, wz) * 4.0 + n_med.get_noise_2d(wx, wz) * 1.6
+						var pd := d_path + wobble * 0.14
+						var tmask := 1.0 - smoothstep(2.2, 4.4, pd)
+						var rcore := 1.0 - smoothstep(0.6, 2.2, pd)
+						loaded_rg[o] = int(round(clampf(tmask, 0.0, 1.0) * 255.0))
+						loaded_rg[o + 1] = int(round(clampf(rcore, 0.0, 1.0) * 255.0))
+					else:
+						loaded_rg[o] = 0
+						loaded_rg[o + 1] = 0
+			if not Engine.is_editor_hint() and not tcache_path.is_empty():
+				var dir_abs := ProjectSettings.globalize_path(tcache_path.get_base_dir())
+				DirAccess.make_dir_recursive_absolute(dir_abs)
+				if DirAccess.dir_exists_absolute(dir_abs):
+					var f_out := FileAccess.open(tcache_path, FileAccess.WRITE)
+					if f_out != null:
+						f_out.store_var({"sig": sig, "res": tres, "rg": loaded_rg}, false)
+						f_out.close()
+		var img := Image.create_from_data(tres, tres, false, Image.FORMAT_RG8, loaded_rg)
 		_trail_map_tex = ImageTexture.create_from_image(img)
 	tmat.set_shader_parameter(&"u_trail_map", _trail_map_tex)
 	tmat.set_shader_parameter(&"u_trail_map_bounds", Vector4(grass_map_bounds.position.x, grass_map_bounds.position.y, grass_map_bounds.size.x, grass_map_bounds.size.y))
@@ -1910,7 +2066,28 @@ func _ensure_grass_map() -> void:
 			_grass_map_rgba = _grass_map_image.get_data()
 			return
 
-	const RES := 512
+	var res := 256 if OS.get_name() == "Android" else 512
+	var lm_md5 := FileAccess.get_md5("res://scripts/world_landmarks.gd").left(8)
+	var vb_md5 := FileAccess.get_md5("res://terrain/village_builder.gd").left(8)
+	var gm_sig := "gm_v1|%d|%d|%s|%s|%s|%s|%s" % [res, terrain_seed, str(grass_map_bounds), str(enable_cave), str(_webwood_layout), lm_md5, vb_md5]
+	var gm_cache_path := ""
+	if not Engine.is_editor_hint():
+		gm_cache_path = "user://cache/grass_map_%s.dat" % gm_sig.md5_text().left(12)
+		if FileAccess.file_exists(gm_cache_path):
+			var f_in := FileAccess.open(gm_cache_path, FileAccess.READ)
+			if f_in != null:
+				var d = f_in.get_var(false)
+				f_in.close()
+				if d is Dictionary and String(d.get("sig", "")) == gm_sig and int(d.get("res", 0)) == res:
+					var cached_rgba = d.get("rgba", PackedByteArray())
+					if cached_rgba is PackedByteArray and (cached_rgba as PackedByteArray).size() == res * res * 4:
+						_grass_map_w = res
+						_grass_map_h = res
+						_grass_map_rgba = cached_rgba
+						_grass_map_image = Image.create_from_data(res, res, false, Image.FORMAT_RGBA8, _grass_map_rgba)
+						_grass_map_tex = ImageTexture.create_from_image(_grass_map_image)
+						return
+
 	var n_d := FastNoiseLite.new()
 	n_d.seed = terrain_seed + 401
 	n_d.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
@@ -1929,9 +2106,9 @@ func _ensure_grass_map() -> void:
 	n_hd.fractal_octaves = 2
 	n_hd.frequency = 0.26
 
-	var img_d := n_d.get_image(RES, RES, false, false, false)
-	var img_h := n_h.get_image(RES, RES, false, false, false)
-	var img_hd := n_hd.get_image(RES, RES, false, false, false)
+	var img_d := n_d.get_image(res, res, false, false, false)
+	var img_h := n_h.get_image(res, res, false, false, false)
+	var img_hd := n_hd.get_image(res, res, false, false, false)
 	img_d.convert(Image.FORMAT_L8)
 	img_h.convert(Image.FORMAT_L8)
 	img_hd.convert(Image.FORMAT_L8)
@@ -1939,7 +2116,7 @@ func _ensure_grass_map() -> void:
 	var db := img_d.get_data()
 	var hb := img_h.get_data()
 	var hdb := img_hd.get_data()
-	var total := RES * RES
+	var total := res * res
 	var rgba := PackedByteArray()
 	rgba.resize(total * 4)
 	for i in range(total):
@@ -1954,31 +2131,57 @@ func _ensure_grass_map() -> void:
 		rgba[o + 2] = int(round(t_val * 255.0))
 		rgba[o + 3] = 255
 
-	# Bake 3-state static exclusion mask into alpha (0=excluded, 128=boundary, 255=clear)
+	# Bake 3-state static exclusion mask into alpha via 2-pass grid lookup (0=excluded, 128=boundary, 255=clear)
 	var bx := grass_map_bounds.position.x
 	var bz := grass_map_bounds.position.y
 	var bw := grass_map_bounds.size.x
 	var bh := grass_map_bounds.size.y
-	var inv_res := 1.0 / float(RES - 1)
-	for py in range(RES):
+	var inv_res := 1.0 / float(res - 1)
+	var ex_grid := PackedByteArray()
+	ex_grid.resize(total)
+	for py in range(res):
 		var wz := bz + float(py) * inv_res * bh
-		for px in range(RES):
+		var row_off := py * res
+		for px in range(res):
 			var wx := bx + float(px) * inv_res * bw
-			var c_ex := _is_grass_static_excluded(wx, wz)
-			var n_ex := _is_grass_static_excluded(wx + 10.0, wz) or _is_grass_static_excluded(wx - 10.0, wz) or _is_grass_static_excluded(wx, wz + 10.0) or _is_grass_static_excluded(wx, wz - 10.0)
-			var n_cl := (not _is_grass_static_excluded(wx + 10.0, wz)) or (not _is_grass_static_excluded(wx - 10.0, wz)) or (not _is_grass_static_excluded(wx, wz + 10.0)) or (not _is_grass_static_excluded(wx, wz - 10.0))
+			ex_grid[row_off + px] = 1 if _is_grass_static_excluded(wx, wz) else 0
+	var step_px := maxi(1, int(round(10.0 * float(res - 1) / maxf(bw, 1.0))))
+	var step_py := maxi(1, int(round(10.0 * float(res - 1) / maxf(bh, 1.0))))
+	for py in range(res):
+		var row_off := py * res
+		var u_row := maxi(0, py - step_py) * res
+		var d_row := mini(res - 1, py + step_py) * res
+		for px in range(res):
+			var idx := row_off + px
+			var c_ex := ex_grid[idx] != 0
+			var pr := mini(res - 1, px + step_px)
+			var pl := maxi(0, px - step_px)
+			var e_r := ex_grid[row_off + pr] != 0
+			var e_l := ex_grid[row_off + pl] != 0
+			var e_d := ex_grid[d_row + px] != 0
+			var e_u := ex_grid[u_row + px] != 0
+			var n_ex := e_r or e_l or e_d or e_u
+			var n_cl := (not e_r) or (not e_l) or (not e_d) or (not e_u)
 			var alpha_v := 128
 			if c_ex and not n_cl:
 				alpha_v = 0
 			elif not c_ex and not n_ex:
 				alpha_v = 255
-			rgba[(py * RES + px) * 4 + 3] = alpha_v
+			rgba[idx * 4 + 3] = alpha_v
 
-	_grass_map_w = RES
-	_grass_map_h = RES
+	_grass_map_w = res
+	_grass_map_h = res
 	_grass_map_rgba = rgba
-	_grass_map_image = Image.create_from_data(RES, RES, false, Image.FORMAT_RGBA8, rgba)
+	_grass_map_image = Image.create_from_data(res, res, false, Image.FORMAT_RGBA8, rgba)
 	_grass_map_tex = ImageTexture.create_from_image(_grass_map_image)
+	if not Engine.is_editor_hint() and not gm_cache_path.is_empty():
+		var dir_abs := ProjectSettings.globalize_path(gm_cache_path.get_base_dir())
+		DirAccess.make_dir_recursive_absolute(dir_abs)
+		if DirAccess.dir_exists_absolute(dir_abs):
+			var f_out := FileAccess.open(gm_cache_path, FileAccess.WRITE)
+			if f_out != null:
+				f_out.store_var({"sig": gm_sig, "res": res, "rgba": rgba}, false)
+				f_out.close()
 
 
 func get_grass_map_texture() -> Texture2D:
@@ -2133,7 +2336,7 @@ func _build_regional_grass_cache_sig() -> String:
 	var rs := regional_scatter if regional_scatter != null else RegionalScatterProfile.new()
 	var lm_md5 := FileAccess.get_md5("res://scripts/world_landmarks.gd").left(8)
 	var vb_md5 := FileAccess.get_md5("res://terrain/village_builder.gd").left(8)
-	return "reg_v1|%s|%s|%d|%.1f|%d|%.1f|%s|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%s|%.1f,%d,%.1f,%d,%.1f,%d,%.1f,%d" % [
+	return "reg_v6|%s|%s|%d|%.1f|%d|%.1f|%s|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%s|%.1f,%d,%.1f,%d,%.1f,%d,%.1f,%d" % [
 		lm_md5, vb_md5,
 		terrain_seed, terrain_size, terrain_subdivisions, continent_radius, str(enable_cave),
 		grass_spacing, grass_clearing_threshold,
@@ -2179,6 +2382,15 @@ func _get_regional_pass_defs() -> Array:
 	pass_defs.append([Vector2(WorldLandmarks.RAT_WARREN_MOUTH.x, WorldLandmarks.RAT_WARREN_MOUTH.y + 44.0), rs.rat_grass_radius, rs.rat_grass_count, -1.0])
 	pass_defs.append([WorldLandmarks.SKEL_CAVE_MOUTH, rs.skel_grass_radius, rs.skel_grass_count, -1.0])
 	pass_defs.append([Vector2(590.0, 2200.0), rs.village_grass_radius * 1.35, rs.village_grass_count, -1.0])
+	pass_defs.append([WorldLandmarks.ALPINE_HOTSPRING_CENTER + Vector2(-8.0, 6.0), 46.0, 6200, -1.0])
+	pass_defs.append([WorldLandmarks.ALPINE_HOTSPRING_CENTER + Vector2(20.0, 14.0), 34.0, 3200, -1.0])
+	pass_defs.append([WorldLandmarks.MESA_OASIS_CENTER + Vector2(-5.0, 2.0), 20.0, 1400, -1.0])
+	pass_defs.append([WorldLandmarks.MESA_OASIS_CENTER + Vector2(6.0, -5.0), 19.0, 1200, -1.0])
+	for r_spot in WorldLandmarks.roadside_poi_spots:
+		pass_defs.append([r_spot, 18.0, 750, -1.0])
+	if OS.get_name() == "Android":
+		for p in pass_defs:
+			p[2] = maxi(150, int(roundf(float(p[2]) * 0.28)))
 	return pass_defs
 
 
@@ -2248,8 +2460,10 @@ func _build_grass_pass_transforms(pass_defs: Array, seed_offset: int, skip_cente
 				var y := surf.w
 				var n := Vector3(surf.x, surf.y, surf.z)
 
-				# 3. Slope Mask: steep cliffs (> 42°) remain clean rock
-				if n.y < min_grass_normal_y:
+				# 3. Slope Mask: steep cliffs remain clean rock, with soft feathering to avoid coarse grid edges
+				if n.y < min_grass_normal_y - 0.10:
+					continue
+				if n.y < min_grass_normal_y and rng.randf() > smoothstep(min_grass_normal_y - 0.10, min_grass_normal_y, n.y):
 					continue
 
 				# 4. Elevation Mask: green meadow begins cleanly above coastal golden beach dunes (5.8m to 95.0m),
@@ -2901,27 +3115,38 @@ func _get_tree_mesh(archetype: int) -> Mesh:
 
 
 func _build_tex_array(paths: Array, fallback_color: Color) -> Texture2DArray:
-	const TEX_SZ := 256
+	var tex_sz := 128 if OS.get_name() == "Android" else 256
 	var imgs: Array[Image] = []
+	var seen: Dictionary = {}
+	var fallback_img: Image = null
 	for p in paths:
 		var img: Image = null
 		var path_s: String = String(p)
 		if not path_s.is_empty():
-			var tex := load(path_s) as Texture2D
-			if tex != null:
-				img = tex.get_image()
+			if seen.has(path_s):
+				img = seen[path_s] as Image
+			else:
+				var tex := load(path_s) as Texture2D
+				if tex != null:
+					img = tex.get_image()
+					if img != null:
+						img = img.duplicate() as Image
+						if img.is_compressed():
+							if img.decompress() != OK:
+								img = null
+						if img != null:
+							if img.get_width() != tex_sz or img.get_height() != tex_sz:
+								img.resize(tex_sz, tex_sz, Image.INTERPOLATE_BILINEAR)
+							img.convert(Image.FORMAT_RGBA8)
+							img.generate_mipmaps()
 				if img != null:
-					img = img.duplicate() as Image
-					if img.is_compressed():
-						img.decompress()
-					if img.get_width() != TEX_SZ or img.get_height() != TEX_SZ:
-						img.resize(TEX_SZ, TEX_SZ, Image.INTERPOLATE_BILINEAR)
-					img.convert(Image.FORMAT_RGBA8)
-					img.generate_mipmaps()
+					seen[path_s] = img
 		if img == null:
-			img = Image.create(TEX_SZ, TEX_SZ, true, Image.FORMAT_RGBA8)
-			img.fill(fallback_color)
-			img.generate_mipmaps()
+			if fallback_img == null:
+				fallback_img = Image.create(tex_sz, tex_sz, true, Image.FORMAT_RGBA8)
+				fallback_img.fill(fallback_color)
+				fallback_img.generate_mipmaps()
+			img = fallback_img
 		imgs.append(img)
 	var arr_tex := Texture2DArray.new()
 	if arr_tex.create_from_images(imgs) == OK:
@@ -3109,7 +3334,7 @@ func build_tree_data() -> Array[Dictionary]:
 	var tcache_sig := ""
 	var tcache_path := ""
 	if not Engine.is_editor_hint():
-		tcache_sig = "tr_v1|%d|%d|%d|%.1f|%.1f|%.1f|%s|%s" % [
+		tcache_sig = "tr_v3|%d|%d|%d|%.1f|%.1f|%.1f|%s|%s" % [
 			terrain_seed, tree_seed, target_count, tree_clearing_radius, tree_spawn_radius,
 			tree_min_height, str(enable_cave), str(_webwood_layout)
 		]
@@ -3328,14 +3553,18 @@ func build_tree_data() -> Array[Dictionary]:
 		if _try_place_tree(jx, jz, 8.8, 0.78, arch, wf_rng, placed_positions, placed_trees, true, 8.0):
 			wf_added += 1
 
-	# Pass 6: Distant Continent Woodlands (Skeleton Crypt Moorland Hills, Rat Ruins Ring & Western Trail Corridor)
+	# Pass 6: Distant Continent Woodlands (Skeleton Crypt, Rat Ruins, Northern Alpine Valley, Mesa Wadi & Coastal Bluffs)
 	var cont_rng := RandomNumberGenerator.new()
 	cont_rng.seed = tree_seed + 1103
 	var rat_ruins_hub := Vector2(WorldLandmarks.RAT_WARREN_MOUTH.x, WorldLandmarks.RAT_WARREN_MOUTH.y + 44.0)
+	var sw_bluff_hub := WorldLandmarks.shipwreck_cove_xz - Vector2(cos(atan2(2260.0, 1060.0)), sin(atan2(2260.0, 1060.0))) * 46.0
 	var biome_hubs: Array = [
-		[WorldLandmarks.SKEL_CAVE_MOUTH, 28.0, 145.0, 14.5, 58],
-		[rat_ruins_hub, 56.0, 162.0, 12.5, 92],
-		[Vector2(-520.0, 315.0), 12.0, 110.0, 18.0, 36],
+		[WorldLandmarks.SKEL_CAVE_MOUTH, 28.0, 145.0, 14.5, 58, -1e9],
+		[rat_ruins_hub, 56.0, 162.0, 12.5, 92, -1e9],
+		[Vector2(-520.0, 315.0), 12.0, 110.0, 18.0, 36, -1e9],
+		[WorldLandmarks.ALPINE_HOTSPRING_CENTER, 20.0, 185.0, 11.0, 145, 22.0],
+		[WorldLandmarks.MESA_OASIS_CENTER, 21.0, 155.0, 15.0, 56, 22.0],
+		[sw_bluff_hub, 22.0, 145.0, 14.0, 56, 6.5],
 	]
 	for hub in biome_hubs:
 		var hc: Vector2 = hub[0]
@@ -3343,6 +3572,7 @@ func build_tree_data() -> Array[Dictionary]:
 		var r_max: float = float(hub[2])
 		var h_cell: float = float(hub[3])
 		var h_cap: int = int(hub[4])
+		var h_floor: float = float(hub[5])
 		var h_grid := int(ceil(r_max / h_cell))
 		var h_cells: Array[Vector2] = []
 		for gx in range(-h_grid, h_grid + 1):
@@ -3363,22 +3593,38 @@ func build_tree_data() -> Array[Dictionary]:
 				break
 			var jx := cell_base.x + cont_rng.randf_range(-h_cell * 0.42, h_cell * 0.42)
 			var jz := cell_base.y + cont_rng.randf_range(-h_cell * 0.42, h_cell * 0.42)
-			# Keep Skeleton Crypt south causeway vista & Rat Warren south trail unobstructed
+			# Keep Skeleton Crypt south causeway vista, Rat Warren south trail & Hot Springs SE overlook open
 			if hc == WorldLandmarks.SKEL_CAVE_MOUTH and absf(jx - hc.x) < 18.0 and jz > 322.0:
 				continue
 			if hc == rat_ruins_hub and absf(jx - hc.x) < 16.0 and jz > 409.0 and jz < 525.0:
 				continue
+			if hc == WorldLandmarks.ALPINE_HOTSPRING_CENTER:
+				var rel_h := Vector2(jx - hc.x, jz - hc.y)
+				if rel_h.dot(Vector2(0.7071, 0.7071)) > 6.0 and absf(rel_h.dot(Vector2(-0.7071, 0.7071))) < 20.0:
+					continue
+			if hc == WorldLandmarks.MESA_OASIS_CENTER:
+				var rel_m := Vector2(jx - hc.x, jz - hc.y)
+				if rel_m.x > 6.0 and rel_m.y > 4.0 and absf(rel_m.x - rel_m.y) < 22.0:
+					continue
 			var surf_y := sample_height(jx, jz)
 			if hc == rat_ruins_hub and surf_y < WorldLandmarks.RAT_SWAMP_WATER_Y - 0.28:
 				continue
+			if h_floor > -1e8 and surf_y < h_floor:
+				continue
 			var grove_n := _noise.get_noise_2d(jx * 0.015 + 75.0, jz * 0.015 - 40.0) * 0.5 + 0.5
-			if grove_n < (0.26 if hc == rat_ruins_hub else 0.34):
+			var min_grove := 0.26 if hc == rat_ruins_hub else (0.22 if hc == WorldLandmarks.ALPINE_HOTSPRING_CENTER else (0.30 if hc == WorldLandmarks.MESA_OASIS_CENTER else 0.30))
+			if grove_n < min_grove:
 				continue
 			var r_p := cont_rng.randf()
 			var arch := 2 if r_p < 0.45 else (3 if r_p < 0.72 else (8 if r_p < 0.85 else (1 if r_p < 0.94 else 4)))
 			if hc == rat_ruins_hub:
 				arch = 8 if r_p < 0.40 else (0 if r_p < 0.68 else (1 if r_p < 0.88 else (4 if r_p < 0.95 else 6)))
-			if _try_place_tree(jx, jz, 10.5, 0.82, arch, cont_rng, placed_positions, placed_trees, true, 8.0):
+			elif hc == WorldLandmarks.MESA_OASIS_CENTER:
+				arch = 8 if r_p < 0.36 else (0 if r_p < 0.70 else 1)
+			elif hc == sw_bluff_hub:
+				arch = 0 if r_p < 0.42 else (1 if r_p < 0.72 else 2)
+			var norm_req := 0.66 if hc == WorldLandmarks.ALPINE_HOTSPRING_CENTER else (0.72 if hc == WorldLandmarks.MESA_OASIS_CENTER else 0.78)
+			if _try_place_tree(jx, jz, 9.0 if hc == WorldLandmarks.ALPINE_HOTSPRING_CENTER else 10.5, norm_req, arch, cont_rng, placed_positions, placed_trees, true, h_floor):
 				added_h += 1
 
 	_cached_tree_data = placed_trees

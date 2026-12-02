@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://dpwveinp8c0u4"
 path.s3tc="res://.godot/imported/chest_gold_dungeon_texture.png-3d2e7c657fc29cc067ee5d6841ff4363.s3tc.ctex"
+path.etc2="res://.godot/imported/chest_gold_dungeon_texture.png-3d2e7c657fc29cc067ee5d6841ff4363.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/dungeon/chest_gold_dungeon_texture.png"
-dest_files=["res://.godot/imported/chest_gold_dungeon_texture.png-3d2e7c657fc29cc067ee5d6841ff4363.s3tc.ctex"]
+dest_files=["res://.godot/imported/chest_gold_dungeon_texture.png-3d2e7c657fc29cc067ee5d6841ff4363.s3tc.ctex", "res://.godot/imported/chest_gold_dungeon_texture.png-3d2e7c657fc29cc067ee5d6841ff4363.etc2.ctex"]
 
 [params]
 

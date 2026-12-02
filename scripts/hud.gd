@@ -91,11 +91,28 @@ var _sfx_val_lbl: Label
 var _sens_slider: HSlider
 var _sens_val_lbl: Label
 var _invert_y_chk: CheckButton
+var _joy_size_slider: HSlider
+var _joy_size_val_lbl: Label
+var _joy_x_slider: HSlider
+var _joy_x_val_lbl: Label
+var _joy_y_slider: HSlider
+var _joy_y_val_lbl: Label
+var _btn_size_slider: HSlider
+var _btn_size_val_lbl: Label
+var _btn_x_slider: HSlider
+var _btn_x_val_lbl: Label
+var _btn_y_slider: HSlider
+var _btn_y_val_lbl: Label
 var _dev_chk: CheckButton
 var _fly_chk: CheckButton
 var _noclip_chk: CheckButton
 var _dev_panel_status_lbl: Label
 var _syncing_menu_controls: bool = false
+var _settings_btn: Button
+var _mobile_controls_root: Control
+var _joystick: VirtualJoystick
+var _jump_btn: Button
+var _run_btn: Button
 
 
 func _ready() -> void:
@@ -114,6 +131,7 @@ func _ready() -> void:
 	add_child(row)
 
 	_stat = _make_pill(stat_color)
+	_stat.get_parent().visible = false
 	row.add_child(_stat.get_parent())
 
 	_perf_line = _make_pill(Color("a6f0c4"))
@@ -122,7 +140,7 @@ func _ready() -> void:
 	row.add_child(_perf_pill)
 
 	_env_line = _make_pill(Color("f4dca4"))
-	_env_line.text = "10:05 Day · Clear"
+	_env_line.text = "Crystal Cave Interior"
 	_env_pill = _env_line.get_parent()
 	row.add_child(_env_pill)
 
@@ -153,6 +171,7 @@ func _ready() -> void:
 
 	_build_death_ui()
 	_build_pause_menu_ui()
+	_build_mobile_and_settings_hud()
 	if slime != null and is_instance_valid(slime) and slime.has_signal("died"):
 		if not slime.died.is_connected(_on_slime_died):
 			slime.died.connect(_on_slime_died)
@@ -608,58 +627,29 @@ func _process(_delta: float) -> void:
 		if slime.has_signal("died") and not slime.died.is_connected(_on_slime_died):
 			slime.died.connect(_on_slime_died)
 		_sync_death_ui(_delta)
+		var show_touch := (not _menu_open) and (not slime.is_dead)
+		if _mobile_controls_root != null:
+			_mobile_controls_root.visible = show_touch
+		if _joystick != null:
+			if show_touch:
+				slime.virtual_move = _joystick.output_vec
+			else:
+				_joystick.reset()
+				slime.virtual_move = Vector2.ZERO
+				slime.virtual_jump_pressed = false
+				slime.virtual_run_pressed = false
 
 	if slime == null or props == null:
 		return
 
-	# Authoritative volume and mass calculations (throttled to 10 Hz unless count/state changes)
-	var clone_count := maxi(0, props.registered_slimes.size() - 1)
+	if _stat != null and _stat.get_parent() != null:
+		_stat.get_parent().visible = false
+
+	# Location indicator (throttled to 10 Hz)
 	_stat_accum_dt += _delta
-	var force_stat := (props.eaten != _stat_last_eaten) or (clone_count != _stat_last_clones) or (not slime.pressing_props.is_empty())
-	if force_stat or _stat_accum_dt >= 0.10:
+	if _stat_accum_dt >= 0.10:
 		_stat_accum_dt = 0.0
-		_stat_last_eaten = props.eaten
-		_stat_last_clones = clone_count
-		var mass := slime.get_volume()
-		var text := ""
-		if props.total() > 0:
-			text = "Eaten %d / %d  ·  Vol %.1f m³ (Scale %.2f×)" % [props.eaten, props.total(), mass, slime.target_scale]
-		else:
-			text = "Vol %.1f m³ (Scale %.2f×)" % [mass, slime.target_scale]
-		if clone_count > 0:
-			text += "  ·  Clones: %d" % clone_count
-		var pos := slime.global_position
-		text += "  ·  Pos %.1f, %.1f, %.1f" % [pos.x, pos.y, pos.z]
-
-		# Check active push-eating engulf front progress
-		var active_engulf_p = null
-		for p in slime.pressing_props:
-			if p != null and p.last_presser == slime and p.engulf_front > 0.01:
-				active_engulf_p = p
-				break
-
-		if active_engulf_p != null:
-			var s_vol: float = slime.get_volume()
-			var vr: float = active_engulf_p.real_volume / maxf(1e-4, s_vol)
-			if vr >= 0.75:
-				text += "  ·  Engulfing %d%% [Heavy Resistance]" % int(active_engulf_p.engulf_front * 100.0)
-			elif vr >= 0.45:
-				text += "  ·  Engulfing %d%% [Resisting]" % int(active_engulf_p.engulf_front * 100.0)
-			else:
-				text += "  ·  Engulfing %d%%" % int(active_engulf_p.engulf_front * 100.0)
-
-		if debug_posture and slime.model != null:
-			text += "  ·  h %.2f  sq %.2f  liq %.2f" % [slime.height_ratio, slime.squeeze_k, slime.liquid_amt]
-			if slime.expansion_blocked != "":
-				text += "  ·  %s" % slime.expansion_blocked
-
-		if text != _last:
-			_last = text
-			_stat.text = text
-
-		if _time_weather == null or not is_instance_valid(_time_weather):
-			_time_weather = get_tree().get_first_node_in_group("world_time_weather")
-		if _time_weather != null and _env_line != null:
+		if _env_line != null:
 			var over_h := slime.global_position.y + 4.0
 			if _terrain_node == null or not is_instance_valid(_terrain_node):
 				_terrain_node = get_tree().get_first_node_in_group("terrain")
@@ -671,16 +661,11 @@ func _process(_delta: float) -> void:
 			if _terrain_node != null and _terrain_node.has_method("get_webwood_center"):
 				web_c = _terrain_node.call("get_webwood_center")
 			var zone_label := WorldLandmarks.describe_zone(slime.global_position, over_h, web_c)
-			var env_txt := "%s %s · %s" % [
-				_time_weather.get_hour_minute_string(),
-				_time_weather.get_phase_label(),
-				_time_weather.get_weather_label(),
-			]
-			if zone_label != "":
-				env_txt += "  |  " + zone_label
-			if env_txt != _last_env:
-				_last_env = env_txt
-				_env_line.text = env_txt
+			if zone_label != _last_env:
+				_last_env = zone_label
+				_env_line.text = zone_label
+			if _env_pill != null:
+				_env_pill.visible = (zone_label != "")
 
 	if _dev_pill != null:
 		_dev_pill.visible = false
@@ -810,6 +795,30 @@ func get_teleport_destinations() -> Array[Dictionary]:
 			"underground": true,
 		},
 		{
+			"name": "Alpine Hot Springs",
+			"subtitle": "Northern Geothermal Terrace",
+			"group": "Villages & Landmarks",
+			"xz": WorldLandmarks.ALPINE_HOTSPRING_CENTER + Vector2(0.0, 12.0),
+			"force_y": NAN,
+			"underground": false,
+		},
+		{
+			"name": "Amber Mesa Oasis",
+			"subtitle": "Western Sandstone Arches & Pool",
+			"group": "Villages & Landmarks",
+			"xz": WorldLandmarks.MESA_OASIS_CENTER + Vector2(0.0, 13.0),
+			"force_y": NAN,
+			"underground": false,
+		},
+		{
+			"name": "Shipwreck Cove & Tide Pools",
+			"subtitle": "Eastern Golden Coast",
+			"group": "Villages & Landmarks",
+			"xz": WorldLandmarks.shipwreck_cove_xz + Vector2(-8.0, -8.0),
+			"force_y": NAN,
+			"underground": false,
+		},
+		{
 			"name": "Howlcrest Wolf Territory",
 			"subtitle": "NE Granite Crag & Pine Grove",
 			"group": "Monster Territories & Dungeons",
@@ -889,38 +898,13 @@ func _make_menu_pill_button(label_text: String) -> Button:
 	return btn
 
 
-func _make_panel_btn(label_text: String, toggleable: bool = false, accent: bool = false) -> Button:
+func _make_panel_btn(label_text: String, toggleable: bool = false, _accent: bool = false) -> Button:
 	var btn := Button.new()
 	btn.text = label_text
 	btn.toggle_mode = toggleable
 	btn.focus_mode = Control.FOCUS_ALL
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn.add_theme_font_size_override("font_size", 13)
-	btn.add_theme_color_override("font_color", Color("eaf2fb"))
-	btn.add_theme_color_override("font_hover_color", Color.WHITE)
-	btn.add_theme_color_override("font_pressed_color", Color.WHITE)
-
-	var make_sb := func(bg: Color, bd: Color) -> StyleBoxFlat:
-		var s := StyleBoxFlat.new()
-		s.bg_color = bg
-		s.border_color = bd
-		s.set_border_width_all(1)
-		s.set_corner_radius_all(10)
-		s.content_margin_left = 12.0
-		s.content_margin_right = 12.0
-		s.content_margin_top = 7.0
-		s.content_margin_bottom = 7.0
-		return s
-
-	var bg_n := Color(0.14, 0.30, 0.46, 0.88) if accent else Color(0.11, 0.14, 0.20, 0.88)
-	var bd_n := Color(0.45, 0.78, 0.98, 0.62) if accent else Color(0.36, 0.46, 0.60, 0.45)
-	var bg_h := Color(0.20, 0.42, 0.62, 0.95)
-	var bd_h := Color(0.62, 0.88, 1.0, 0.88)
-	var bg_p := Color(0.18, 0.44, 0.66, 0.98)
-	btn.add_theme_stylebox_override("normal", make_sb.call(bg_n, bd_n))
-	btn.add_theme_stylebox_override("hover", make_sb.call(bg_h, bd_h))
-	btn.add_theme_stylebox_override("focus", make_sb.call(bg_h, bd_h))
-	btn.add_theme_stylebox_override("pressed", make_sb.call(bg_p, bd_h))
 	return btn
 
 
@@ -928,7 +912,7 @@ func _build_pause_menu_ui() -> void:
 	_menu_backdrop = ColorRect.new()
 	_menu_backdrop.name = "PauseMenuBackdrop"
 	_menu_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_menu_backdrop.color = Color(0.02, 0.03, 0.05, 0.56)
+	_menu_backdrop.color = Color(0.0, 0.0, 0.0, 0.45)
 	_menu_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
 	_menu_backdrop.z_index = 40
 	_menu_backdrop.visible = false
@@ -941,24 +925,19 @@ func _build_pause_menu_ui() -> void:
 
 	var card := PanelContainer.new()
 	card.name = "MenuCard"
-	card.custom_minimum_size = Vector2(720.0, 500.0)
-	var card_style := StyleBoxFlat.new()
-	card_style.bg_color = Color(0.06, 0.08, 0.12, 0.94)
-	card_style.border_color = Color(0.42, 0.74, 0.96, 0.55)
-	card_style.set_border_width_all(2)
-	card_style.set_corner_radius_all(18)
-	card_style.content_margin_left = 24.0
-	card_style.content_margin_right = 24.0
-	card_style.content_margin_top = 20.0
-	card_style.content_margin_bottom = 20.0
-	card_style.shadow_color = Color(0.0, 0.0, 0.0, 0.65)
-	card_style.shadow_size = 24
-	card.add_theme_stylebox_override("panel", card_style)
+	card.custom_minimum_size = Vector2(960.0, 535.0)
 	center.add_child(card)
 
+	var pad := MarginContainer.new()
+	pad.add_theme_constant_override("margin_left", 18)
+	pad.add_theme_constant_override("margin_right", 18)
+	pad.add_theme_constant_override("margin_top", 14)
+	pad.add_theme_constant_override("margin_bottom", 14)
+	card.add_child(pad)
+
 	var root_v := VBoxContainer.new()
-	root_v.add_theme_constant_override("separation", 12)
-	card.add_child(root_v)
+	root_v.add_theme_constant_override("separation", 10)
+	pad.add_child(root_v)
 
 	# Header + Tabs
 	var top_h := HBoxContainer.new()
@@ -968,8 +947,7 @@ func _build_pause_menu_ui() -> void:
 	var title := Label.new()
 	title.text = "SLIME SANDBOX MENU"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.add_theme_font_size_override("font_size", 20)
-	title.add_theme_color_override("font_color", Color("eaf4fb"))
+	title.add_theme_font_size_override("font_size", 18)
 	top_h.add_child(title)
 
 	_tab_tp_btn = _make_panel_btn("Teleport Map", true, true)
@@ -982,13 +960,12 @@ func _build_pause_menu_ui() -> void:
 	top_h.add_child(_tab_set_btn)
 
 	var sep := HSeparator.new()
-	sep.modulate = Color(0.45, 0.76, 0.96, 0.35)
 	root_v.add_child(sep)
 
-	# Page stack inside scroll container
+	# Page stack inside wide rectangular scroll container
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.custom_minimum_size = Vector2(672.0, 355.0)
+	scroll.custom_minimum_size = Vector2(920.0, 405.0)
 	root_v.add_child(scroll)
 
 	var pages_holder := VBoxContainer.new()
@@ -1104,7 +1081,7 @@ func _build_pause_menu_ui() -> void:
 	# --- TAB 2: SETTINGS ---
 	var set_v := VBoxContainer.new()
 	set_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	set_v.add_theme_constant_override("separation", 10)
+	set_v.add_theme_constant_override("separation", 7)
 	set_v.visible = false
 	pages_holder.add_child(set_v)
 	_tab_set_page = set_v
@@ -1238,9 +1215,121 @@ func _build_pause_menu_ui() -> void:
 	)
 	chk_row.add_child(_invert_y_chk)
 
+	# Mobile Controls (Joystick & Buttons Position + Size)
+	var mob_sep := HSeparator.new()
+	set_v.add_child(mob_sep)
+
+	var mob_hdr_row := HBoxContainer.new()
+	mob_hdr_row.add_theme_constant_override("separation", 12)
+	set_v.add_child(mob_hdr_row)
+	var mob_hdr := Label.new()
+	mob_hdr.text = "Mobile Controls Layout"
+	mob_hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mob_hdr.add_theme_font_size_override("font_size", 14)
+	mob_hdr_row.add_child(mob_hdr)
+
+	var mob_reset_btn := _make_panel_btn("Reset Mobile Layout", false, false)
+	mob_reset_btn.pressed.connect(func():
+		var s := SlimeSettings.get_or_create()
+		if s:
+			s.set_value("mobile", "joystick_size", 1.0)
+			s.set_value("mobile", "joystick_x", 0.0)
+			s.set_value("mobile", "joystick_y", 0.0)
+			s.set_value("mobile", "buttons_size", 1.0)
+			s.set_value("mobile", "buttons_x", 0.0)
+			s.set_value("mobile", "buttons_y", 0.0)
+		_sync_menu_controls()
+		_apply_mobile_controls_layout()
+	)
+	mob_hdr_row.add_child(mob_reset_btn)
+
+	var mob_grid := GridContainer.new()
+	mob_grid.columns = 2
+	mob_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mob_grid.add_theme_constant_override("h_separation", 24)
+	mob_grid.add_theme_constant_override("v_separation", 8)
+	set_v.add_child(mob_grid)
+
+	var jsz_pack := _make_slider_row(mob_grid, "Joystick Size", 0.50, 1.80, 0.05)
+	_joy_size_slider = jsz_pack[0] as HSlider
+	_joy_size_val_lbl = jsz_pack[1] as Label
+	_joy_size_slider.value_changed.connect(func(v: float):
+		if _syncing_menu_controls:
+			return
+		_joy_size_val_lbl.text = "%.2fx" % v
+		var s := SlimeSettings.get_or_create()
+		if s:
+			s.set_value("mobile", "joystick_size", v)
+		_apply_mobile_controls_layout()
+	)
+
+	var bsz_pack := _make_slider_row(mob_grid, "Buttons Size", 0.50, 1.80, 0.05)
+	_btn_size_slider = bsz_pack[0] as HSlider
+	_btn_size_val_lbl = bsz_pack[1] as Label
+	_btn_size_slider.value_changed.connect(func(v: float):
+		if _syncing_menu_controls:
+			return
+		_btn_size_val_lbl.text = "%.2fx" % v
+		var s := SlimeSettings.get_or_create()
+		if s:
+			s.set_value("mobile", "buttons_size", v)
+		_apply_mobile_controls_layout()
+	)
+
+	var jx_pack := _make_slider_row(mob_grid, "Joystick X Pos", 0.0, 1.0, 0.02)
+	_joy_x_slider = jx_pack[0] as HSlider
+	_joy_x_val_lbl = jx_pack[1] as Label
+	_joy_x_slider.value_changed.connect(func(v: float):
+		if _syncing_menu_controls:
+			return
+		_joy_x_val_lbl.text = "%d%%" % int(round(v * 100.0))
+		var s := SlimeSettings.get_or_create()
+		if s:
+			s.set_value("mobile", "joystick_x", v)
+		_apply_mobile_controls_layout()
+	)
+
+	var bx_pack := _make_slider_row(mob_grid, "Buttons X Pos", 0.0, 1.0, 0.02)
+	_btn_x_slider = bx_pack[0] as HSlider
+	_btn_x_val_lbl = bx_pack[1] as Label
+	_btn_x_slider.value_changed.connect(func(v: float):
+		if _syncing_menu_controls:
+			return
+		_btn_x_val_lbl.text = "%d%%" % int(round(v * 100.0))
+		var s := SlimeSettings.get_or_create()
+		if s:
+			s.set_value("mobile", "buttons_x", v)
+		_apply_mobile_controls_layout()
+	)
+
+	var jy_pack := _make_slider_row(mob_grid, "Joystick Y Pos", 0.0, 1.0, 0.02)
+	_joy_y_slider = jy_pack[0] as HSlider
+	_joy_y_val_lbl = jy_pack[1] as Label
+	_joy_y_slider.value_changed.connect(func(v: float):
+		if _syncing_menu_controls:
+			return
+		_joy_y_val_lbl.text = "%d%%" % int(round(v * 100.0))
+		var s := SlimeSettings.get_or_create()
+		if s:
+			s.set_value("mobile", "joystick_y", v)
+		_apply_mobile_controls_layout()
+	)
+
+	var by_pack := _make_slider_row(mob_grid, "Buttons Y Pos", 0.0, 1.0, 0.02)
+	_btn_y_slider = by_pack[0] as HSlider
+	_btn_y_val_lbl = by_pack[1] as Label
+	_btn_y_slider.value_changed.connect(func(v: float):
+		if _syncing_menu_controls:
+			return
+		_btn_y_val_lbl.text = "%d%%" % int(round(v * 100.0))
+		var s := SlimeSettings.get_or_create()
+		if s:
+			s.set_value("mobile", "buttons_y", v)
+		_apply_mobile_controls_layout()
+	)
+
 	# Footer bar
 	var foot_sep := HSeparator.new()
-	foot_sep.modulate = Color(0.45, 0.76, 0.96, 0.35)
 	root_v.add_child(foot_sep)
 
 	var foot_h := HBoxContainer.new()
@@ -1260,15 +1349,15 @@ func _build_pause_menu_ui() -> void:
 	foot_h.add_child(resume_btn)
 
 
-func _make_slider_row(parent: VBoxContainer, label_text: String, min_v: float, max_v: float, step_v: float) -> Array:
+func _make_slider_row(parent: Control, label_text: String, min_v: float, max_v: float, step_v: float) -> Array:
 	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_theme_constant_override("separation", 10)
 	parent.add_child(row)
 
 	var lbl := Label.new()
 	lbl.text = label_text
-	lbl.custom_minimum_size = Vector2(150.0, 0.0)
-	lbl.add_theme_color_override("font_color", Color("dce8f5"))
+	lbl.custom_minimum_size = Vector2(140.0, 0.0)
 	row.add_child(lbl)
 
 	var sl := HSlider.new()
@@ -1318,6 +1407,30 @@ func _sync_menu_controls() -> void:
 			_sens_val_lbl.text = "%.3f" % sens
 		if _invert_y_chk != null:
 			_invert_y_chk.button_pressed = bool(s.get_value("controls", "invert_y", false))
+		var j_sz := float(s.get_value("mobile", "joystick_size", 1.0))
+		if _joy_size_slider != null:
+			_joy_size_slider.value = j_sz
+			_joy_size_val_lbl.text = "%.2fx" % j_sz
+		var j_x := float(s.get_value("mobile", "joystick_x", 0.0))
+		if _joy_x_slider != null:
+			_joy_x_slider.value = j_x
+			_joy_x_val_lbl.text = "%d%%" % int(round(j_x * 100.0))
+		var j_y := float(s.get_value("mobile", "joystick_y", 0.0))
+		if _joy_y_slider != null:
+			_joy_y_slider.value = j_y
+			_joy_y_val_lbl.text = "%d%%" % int(round(j_y * 100.0))
+		var b_sz := float(s.get_value("mobile", "buttons_size", 1.0))
+		if _btn_size_slider != null:
+			_btn_size_slider.value = b_sz
+			_btn_size_val_lbl.text = "%.2fx" % b_sz
+		var b_x := float(s.get_value("mobile", "buttons_x", 0.0))
+		if _btn_x_slider != null:
+			_btn_x_slider.value = b_x
+			_btn_x_val_lbl.text = "%d%%" % int(round(b_x * 100.0))
+		var b_y := float(s.get_value("mobile", "buttons_y", 0.0))
+		if _btn_y_slider != null:
+			_btn_y_slider.value = b_y
+			_btn_y_val_lbl.text = "%d%%" % int(round(b_y * 100.0))
 
 	if slime != null and is_instance_valid(slime):
 		if _dev_chk != null:
@@ -1334,3 +1447,266 @@ func _sync_menu_controls() -> void:
 				slime.dev_speed,
 			]
 	_syncing_menu_controls = false
+
+
+# ==============================================================================
+# MOBILE CONTROLS (VIRTUAL JOYSTICK + TOUCH ACTIONS) & TOP-RIGHT SETTINGS ICON
+# ==============================================================================
+
+func _build_mobile_and_settings_hud() -> void:
+	# Top-right circular settings gear button
+	_settings_btn = _make_icon_circle_button(42.0, _VectorIcon.Kind.GEAR)
+	_settings_btn.name = "SettingsIconButton"
+	_settings_btn.tooltip_text = "Settings (Esc)"
+	_settings_btn.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_settings_btn.offset_left = -56.0
+	_settings_btn.offset_top = 12.0
+	_settings_btn.offset_right = -14.0
+	_settings_btn.offset_bottom = 54.0
+	_settings_btn.pressed.connect(func():
+		if slime != null and is_instance_valid(slime) and slime.is_dead:
+			return
+		_set_menu_open(not _menu_open, "settings")
+	)
+	add_child(_settings_btn)
+
+	_mobile_controls_root = Control.new()
+	_mobile_controls_root.name = "MobileControls"
+	_mobile_controls_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_mobile_controls_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_mobile_controls_root)
+
+	# Bottom-left virtual joystick
+	_joystick = VirtualJoystick.new()
+	_joystick.name = "VirtualJoystick"
+	_joystick.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	_joystick.offset_left = 26.0
+	_joystick.offset_top = -170.0
+	_joystick.offset_right = 170.0
+	_joystick.offset_bottom = -26.0
+	_mobile_controls_root.add_child(_joystick)
+
+	# Bottom-right Jump (chargeable on hold) & Run touch buttons (pure vector icons, zero extra text)
+	_jump_btn = _make_icon_circle_button(68.0, _VectorIcon.Kind.JUMP)
+	_jump_btn.name = "MobileJumpButton"
+	_jump_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_jump_btn.offset_left = -94.0
+	_jump_btn.offset_top = -94.0
+	_jump_btn.offset_right = -26.0
+	_jump_btn.offset_bottom = -26.0
+	_jump_btn.button_down.connect(func():
+		if slime != null and is_instance_valid(slime):
+			slime.virtual_jump_pressed = true
+	)
+	_jump_btn.button_up.connect(func():
+		if slime != null and is_instance_valid(slime):
+			slime.virtual_jump_pressed = false
+	)
+	_mobile_controls_root.add_child(_jump_btn)
+
+	_run_btn = _make_icon_circle_button(54.0, _VectorIcon.Kind.RUN)
+	_run_btn.name = "MobileRunButton"
+	_run_btn.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_run_btn.offset_left = -164.0
+	_run_btn.offset_top = -80.0
+	_run_btn.offset_right = -110.0
+	_run_btn.offset_bottom = -26.0
+	_run_btn.button_down.connect(func():
+		if slime != null and is_instance_valid(slime):
+			slime.virtual_run_pressed = true
+	)
+	_run_btn.button_up.connect(func():
+		if slime != null and is_instance_valid(slime):
+			slime.virtual_run_pressed = false
+	)
+	_mobile_controls_root.add_child(_run_btn)
+	_apply_mobile_controls_layout()
+
+
+func _apply_mobile_controls_layout() -> void:
+	var s := SlimeSettings.get_or_create()
+	var j_sz := clampf(float(s.get_value("mobile", "joystick_size", 1.0)) if s != null else 1.0, 0.5, 1.8)
+	var j_x := clampf(float(s.get_value("mobile", "joystick_x", 0.0)) if s != null else 0.0, 0.0, 1.0)
+	var j_y := clampf(float(s.get_value("mobile", "joystick_y", 0.0)) if s != null else 0.0, 0.0, 1.0)
+	var b_sz := clampf(float(s.get_value("mobile", "buttons_size", 1.0)) if s != null else 1.0, 0.5, 1.8)
+	var b_x := clampf(float(s.get_value("mobile", "buttons_x", 0.0)) if s != null else 0.0, 0.0, 1.0)
+	var b_y := clampf(float(s.get_value("mobile", "buttons_y", 0.0)) if s != null else 0.0, 0.0, 1.0)
+
+	if _joystick != null:
+		var j_diam := 144.0 * j_sz
+		var j_left := lerpf(26.0, 320.0, j_x)
+		var j_bot := lerpf(26.0, 260.0, j_y)
+		_joystick.offset_left = j_left
+		_joystick.offset_right = j_left + j_diam
+		_joystick.offset_bottom = -j_bot
+		_joystick.offset_top = -(j_bot + j_diam)
+		_joystick.queue_redraw()
+
+	var b_right := lerpf(26.0, 320.0, b_x)
+	var b_bot := lerpf(26.0, 260.0, b_y)
+	var jump_d := 68.0 * b_sz
+	var run_d := 54.0 * b_sz
+	var gap := 16.0 * b_sz
+
+	if _jump_btn != null:
+		_jump_btn.custom_minimum_size = Vector2(jump_d, jump_d)
+		_jump_btn.offset_right = -b_right
+		_jump_btn.offset_left = -(b_right + jump_d)
+		_jump_btn.offset_bottom = -b_bot
+		_jump_btn.offset_top = -(b_bot + jump_d)
+		_update_circle_button_radius(_jump_btn, jump_d)
+
+	if _run_btn != null:
+		_run_btn.custom_minimum_size = Vector2(run_d, run_d)
+		var run_right := b_right + jump_d + gap
+		_run_btn.offset_right = -run_right
+		_run_btn.offset_left = -(run_right + run_d)
+		_run_btn.offset_bottom = -b_bot
+		_run_btn.offset_top = -(b_bot + run_d)
+		_update_circle_button_radius(_run_btn, run_d)
+
+
+func _update_circle_button_radius(btn: Button, diameter: float) -> void:
+	for st_name: String in ["normal", "hover", "pressed"]:
+		var sb := btn.get_theme_stylebox(st_name) as StyleBoxFlat
+		if sb != null:
+			sb.set_corner_radius_all(int(ceilf(diameter)))
+	for ch in btn.get_children():
+		if ch is Control:
+			(ch as Control).queue_redraw()
+
+
+func _make_icon_circle_button(diameter: float, icon_kind: int) -> Button:
+	var btn := Button.new()
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.mouse_filter = Control.MOUSE_FILTER_STOP
+	btn.custom_minimum_size = Vector2(diameter, diameter)
+
+	var make_style := func(bg: Color, border: Color) -> StyleBoxFlat:
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = bg
+		sb.border_color = border
+		sb.set_border_width_all(2)
+		sb.set_corner_radius_all(int(diameter))
+		return sb
+
+	btn.add_theme_stylebox_override("normal", make_style.call(Color(0.06, 0.12, 0.19, 0.46), Color(0.75, 0.90, 1.0, 0.36)))
+	btn.add_theme_stylebox_override("hover", make_style.call(Color(0.10, 0.20, 0.30, 0.62), Color(0.82, 0.94, 1.0, 0.60)))
+	btn.add_theme_stylebox_override("pressed", make_style.call(Color(0.16, 0.34, 0.48, 0.78), Color(0.62, 0.96, 1.0, 0.88)))
+
+	var ico := _VectorIcon.new()
+	ico.kind = icon_kind
+	ico.set_anchors_preset(Control.PRESET_FULL_RECT)
+	ico.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	btn.add_child(ico)
+	return btn
+
+
+class _VectorIcon extends Control:
+	enum Kind { GEAR, JUMP, RUN }
+	var kind: int = Kind.GEAR
+
+	func _draw() -> void:
+		var c := size * 0.5
+		var r := minf(size.x, size.y) * 0.5
+		var col := Color(0.92, 0.97, 1.0, 0.92)
+		if kind == Kind.GEAR:
+			var outer_r := r * 0.52
+			var inner_r := r * 0.35
+			var hole_r := r * 0.17
+			for i in 8:
+				var ang := float(i) * TAU / 8.0
+				var dir := Vector2(cos(ang), sin(ang))
+				draw_line(c + dir * (inner_r * 0.9), c + dir * outer_r, col, maxf(2.2, r * 0.13), true)
+			draw_arc(c, inner_r, 0.0, TAU, 24, col, maxf(2.2, r * 0.12), true)
+			draw_arc(c, hole_r, 0.0, TAU, 16, col, maxf(1.6, r * 0.09), true)
+		elif kind == Kind.JUMP:
+			var w := r * 0.34
+			var h := r * 0.34
+			draw_line(c + Vector2(0.0, h), c + Vector2(0.0, -h * 0.85), col, maxf(2.8, r * 0.11), true)
+			draw_line(c + Vector2(-w, -h * 0.05), c + Vector2(0.0, -h * 0.90), col, maxf(2.8, r * 0.11), true)
+			draw_line(c + Vector2(w, -h * 0.05), c + Vector2(0.0, -h * 0.90), col, maxf(2.8, r * 0.11), true)
+		elif kind == Kind.RUN:
+			var dx := r * 0.18
+			var h := r * 0.30
+			for ox in [-dx * 0.9, dx * 0.7]:
+				draw_line(c + Vector2(ox - dx * 0.7, -h), c + Vector2(ox + dx * 0.5, 0.0), col, maxf(2.6, r * 0.10), true)
+				draw_line(c + Vector2(ox + dx * 0.5, 0.0), c + Vector2(ox - dx * 0.7, h), col, maxf(2.6, r * 0.10), true)
+
+
+class VirtualJoystick extends Control:
+	var output_vec: Vector2 = Vector2.ZERO
+	var deadzone: float = 0.12
+	var _touch_idx: int = -1
+	var _mouse_active: bool = false
+	var _knob_offset: Vector2 = Vector2.ZERO
+
+	func _init() -> void:
+		mouse_filter = Control.MOUSE_FILTER_STOP
+
+	func reset() -> void:
+		if _touch_idx != -1 or _mouse_active or output_vec != Vector2.ZERO:
+			_touch_idx = -1
+			_mouse_active = false
+			_knob_offset = Vector2.ZERO
+			output_vec = Vector2.ZERO
+			queue_redraw()
+
+	func _update_stick(local_pos: Vector2) -> void:
+		var center := size * 0.5
+		var max_r := maxf(minf(size.x, size.y) * 0.5 - 24.0, 16.0)
+		var delta := local_pos - center
+		var dist := delta.length()
+		if dist > max_r:
+			delta = delta * (max_r / dist)
+		_knob_offset = delta
+		var norm := delta / max_r
+		var mag := norm.length()
+		if mag < deadzone:
+			output_vec = Vector2.ZERO
+		else:
+			var scaled := (mag - deadzone) / (1.0 - deadzone)
+			var dir := norm / mag
+			# Screen Y is down, gameplay forward (+y in virtual_move) is up
+			output_vec = Vector2(dir.x * scaled, -dir.y * scaled)
+		queue_redraw()
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventScreenTouch:
+			var st := event as InputEventScreenTouch
+			if st.pressed and _touch_idx == -1:
+				_touch_idx = st.index
+				_update_stick(st.position)
+				accept_event()
+			elif not st.pressed and st.index == _touch_idx:
+				reset()
+				accept_event()
+		elif event is InputEventScreenDrag:
+			var sd := event as InputEventScreenDrag
+			if sd.index == _touch_idx:
+				_update_stick(sd.position)
+				accept_event()
+		elif event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				if mb.pressed:
+					_mouse_active = true
+					_update_stick(mb.position)
+					accept_event()
+				elif _mouse_active:
+					reset()
+					accept_event()
+		elif event is InputEventMouseMotion and _mouse_active:
+			_update_stick((event as InputEventMouseMotion).position)
+			accept_event()
+
+	func _draw() -> void:
+		var c := size * 0.5
+		var base_r := minf(size.x, size.y) * 0.5 - 4.0
+		var knob_r := maxf(base_r * 0.36, 18.0)
+		draw_circle(c, base_r, Color(0.06, 0.12, 0.19, 0.42))
+		draw_arc(c, base_r, 0.0, TAU, 48, Color(0.75, 0.90, 1.0, 0.34), 2.0, true)
+		draw_arc(c, base_r * 0.52, 0.0, TAU, 32, Color(0.75, 0.90, 1.0, 0.14), 1.5, true)
+		var kc := c + _knob_offset
+		draw_circle(kc, knob_r, Color(0.84, 0.95, 1.0, 0.72))
+		draw_arc(kc, knob_r, 0.0, TAU, 32, Color(1.0, 1.0, 1.0, 0.88), 2.0, true)

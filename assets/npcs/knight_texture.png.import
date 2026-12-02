@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://ba73k7wa7j1wo"
 path.s3tc="res://.godot/imported/knight_texture.png-8d5b31587015045bbd15eaff80df478d.s3tc.ctex"
+path.etc2="res://.godot/imported/knight_texture.png-8d5b31587015045bbd15eaff80df478d.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/npcs/knight_texture.png"
-dest_files=["res://.godot/imported/knight_texture.png-8d5b31587015045bbd15eaff80df478d.s3tc.ctex"]
+dest_files=["res://.godot/imported/knight_texture.png-8d5b31587015045bbd15eaff80df478d.s3tc.ctex", "res://.godot/imported/knight_texture.png-8d5b31587015045bbd15eaff80df478d.etc2.ctex"]
 
 [params]
 

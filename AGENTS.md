@@ -13,6 +13,9 @@
   * Entry Scene: `res://main_menu/main_menu.tscn` ([`main_menu.gd`](file:///d:/slime/main_menu/main_menu.gd))
   * Gameplay Sandbox: `res://scenes/main.tscn` ([`scenes/main.tscn`](file:///d:/slime/scenes/main.tscn))
 * **Core Premise**: Physically-accurate anime jelly slime simulator with continuous collision sweeps, procedural soft-body deformation, volume conservation, organic mitosis/fission, digestion, and a vast continent with a subterranean SDF cavern.
+* **Design Identity (Cozy, Goal-Free Time-Killer)**:
+  * **There is NO main goal, win condition, questline, or forced progression.** *How to Live as a Slime* is a relaxing, cozy time-killer sandbox.
+  * Never design or suggest mandatory objectives, progression gates, or "clearable" checklists. New world additions should focus on cozy atmosphere, tactile physics toys, scenic spots, ambient life, and playful optional exploration at the player's own pace.
 
 ---
 

@@ -17,3 +17,7 @@ watchdog.log
 
 # Local tests & verification captures
 /tests/
+
+# Exported binaries
+/builds/
+*.apk

@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://dn5j1sen2slpj"
 path.s3tc="res://.godot/imported/rubble_half_dungeon_texture.png-de302e7a4379242f6186dd06197ea755.s3tc.ctex"
+path.etc2="res://.godot/imported/rubble_half_dungeon_texture.png-de302e7a4379242f6186dd06197ea755.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/dungeon/rubble_half_dungeon_texture.png"
-dest_files=["res://.godot/imported/rubble_half_dungeon_texture.png-de302e7a4379242f6186dd06197ea755.s3tc.ctex"]
+dest_files=["res://.godot/imported/rubble_half_dungeon_texture.png-de302e7a4379242f6186dd06197ea755.s3tc.ctex", "res://.godot/imported/rubble_half_dungeon_texture.png-de302e7a4379242f6186dd06197ea755.etc2.ctex"]
 
 [params]
 

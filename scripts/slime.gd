@@ -308,6 +308,10 @@ var death_reason := ""
 var _last_safe_pos := Vector3.ZERO
 var _terrain_ref: Node = null
 var _sea_warned := false
+var virtual_move := Vector2.ZERO
+var virtual_jump_pressed := false
+var virtual_run_pressed := false
+var _prev_virtual_jump := false
 var _last_web_toast_t := -999.0
 var _combat_hit_cd := 0.0
 var _slam_bounce_cd := 0.0
@@ -1069,7 +1073,7 @@ func _physics_process(delta: float) -> void:
 	if role == Role.PLAYER and dev_mode:
 		_tick_dev_movement(dt)
 		return
-	motor.want_run_swim = (role == Role.PLAYER and Input.is_action_pressed("run") and desired.length_squared() > 0.01)
+	motor.want_run_swim = (role == Role.PLAYER and (Input.is_action_pressed("run") or virtual_run_pressed) and desired.length_squared() > 0.01)
 	motor.update_water_state(dt, _is_subterranean_for_water())
 	if motor.on_ground or motor.in_water:
 		_air_leap_active = false
@@ -1527,9 +1531,12 @@ func _height_ratio_for(_liq: float, _sq: float) -> float:
 
 func _process_player_input() -> Vector3:
 	if _is_hud_menu_open():
+		virtual_move = Vector2.ZERO
+		virtual_jump_pressed = false
+		virtual_run_pressed = false
 		return Vector3.ZERO
-	var in_z := Input.get_axis("move_back", "move_forward")
-	var in_x := Input.get_axis("move_left", "move_right")
+	var in_z := clampf(Input.get_axis("move_back", "move_forward") + virtual_move.y, -1.0, 1.0)
+	var in_x := clampf(Input.get_axis("move_left", "move_right") + virtual_move.x, -1.0, 1.0)
 
 	var cam := get_active_camera()
 	var fwd := Vector3(0.0, 0.0, -1.0)
@@ -1557,14 +1564,15 @@ func _process_player_input() -> Vector3:
 	var desired := fwd * in_z + right * in_x
 
 	if dev_mode:
-		cur_max = dev_speed * (2.5 if Input.is_action_pressed("run") else 1.0)
-	elif Input.is_action_pressed("run"):
+		cur_max = dev_speed * (2.5 if (Input.is_action_pressed("run") or virtual_run_pressed) else 1.0)
+	elif Input.is_action_pressed("run") or virtual_run_pressed:
 		cur_max = tuning.run_speed
 	else:
 		cur_max = tuning.walk_speed
 
 	if desired.length_squared() > 0.0:
-		desired = desired.normalized() * cur_max
+		var mag := clampf(Vector2(in_x, in_z).length(), 0.0, 1.0)
+		desired = desired.normalized() * (cur_max * mag)
 	return desired
 
 
@@ -1615,8 +1623,9 @@ func _tick_player_jump(dt: float, desired: Vector3) -> Vector3:
 		_coyote_timer = maxf(0.0, _coyote_timer - dt)
 	_jump_buffer_timer = maxf(0.0, _jump_buffer_timer - dt)
 
-	var jump_pressed := Input.is_action_pressed("jump")
-	var jump_just_pressed := Input.is_action_just_pressed("jump")
+	var jump_pressed := Input.is_action_pressed("jump") or virtual_jump_pressed
+	var jump_just_pressed := Input.is_action_just_pressed("jump") or (virtual_jump_pressed and not _prev_virtual_jump)
+	_prev_virtual_jump = virtual_jump_pressed
 
 	if jump_just_pressed:
 		if _coyote_timer > 0.0:

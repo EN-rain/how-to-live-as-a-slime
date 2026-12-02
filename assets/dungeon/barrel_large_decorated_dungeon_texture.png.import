@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://cfskkykka72xm"
 path.s3tc="res://.godot/imported/barrel_large_decorated_dungeon_texture.png-59c6db857e799a2f9456284aee3001ac.s3tc.ctex"
+path.etc2="res://.godot/imported/barrel_large_decorated_dungeon_texture.png-59c6db857e799a2f9456284aee3001ac.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/dungeon/barrel_large_decorated_dungeon_texture.png"
-dest_files=["res://.godot/imported/barrel_large_decorated_dungeon_texture.png-59c6db857e799a2f9456284aee3001ac.s3tc.ctex"]
+dest_files=["res://.godot/imported/barrel_large_decorated_dungeon_texture.png-59c6db857e799a2f9456284aee3001ac.s3tc.ctex", "res://.godot/imported/barrel_large_decorated_dungeon_texture.png-59c6db857e799a2f9456284aee3001ac.etc2.ctex"]
 
 [params]
 

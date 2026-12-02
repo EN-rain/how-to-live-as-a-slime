@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://o4fhxv1k7jnw"
 path.s3tc="res://.godot/imported/rock_albedo.jpg-e791af61c787b5ed9e8a8627b972afaf.s3tc.ctex"
+path.etc2="res://.godot/imported/rock_albedo.jpg-e791af61c787b5ed9e8a8627b972afaf.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://terrain/textures/rock_albedo.jpg"
-dest_files=["res://.godot/imported/rock_albedo.jpg-e791af61c787b5ed9e8a8627b972afaf.s3tc.ctex"]
+dest_files=["res://.godot/imported/rock_albedo.jpg-e791af61c787b5ed9e8a8627b972afaf.s3tc.ctex", "res://.godot/imported/rock_albedo.jpg-e791af61c787b5ed9e8a8627b972afaf.etc2.ctex"]
 
 [params]
 

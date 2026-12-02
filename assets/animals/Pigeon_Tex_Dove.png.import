@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://dysq5jfghe5ye"
 path.s3tc="res://.godot/imported/Pigeon_Tex_Dove.png-8bdce88d845e5571b6b4fde15a975aff.s3tc.ctex"
+path.etc2="res://.godot/imported/Pigeon_Tex_Dove.png-8bdce88d845e5571b6b4fde15a975aff.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/animals/Pigeon_Tex_Dove.png"
-dest_files=["res://.godot/imported/Pigeon_Tex_Dove.png-8bdce88d845e5571b6b4fde15a975aff.s3tc.ctex"]
+dest_files=["res://.godot/imported/Pigeon_Tex_Dove.png-8bdce88d845e5571b6b4fde15a975aff.s3tc.ctex", "res://.godot/imported/Pigeon_Tex_Dove.png-8bdce88d845e5571b6b4fde15a975aff.etc2.ctex"]
 
 [params]
 

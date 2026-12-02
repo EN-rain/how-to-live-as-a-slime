@@ -83,7 +83,13 @@ func _initialize_ecosystem() -> void:
 		player_slime = root.get_node_or_null("Slime") as Slime
 		_terrain = root.get_node_or_null("TerrainScene")
 		_time_weather = root.get_node_or_null("WorldTimeWeather") as WorldTimeWeather
-		if _terrain != null:
+		while is_instance_valid(_terrain) and bool(_terrain.get("_android_build_in_progress")):
+			if not is_inside_tree():
+				return
+			await get_tree().process_frame
+		if not is_inside_tree():
+			return
+		if is_instance_valid(_terrain):
 			_village_root = _terrain.get_node_or_null("Village")
 			var cs := _terrain.get_node_or_null("CaveSystem")
 			if cs != null:
@@ -586,6 +592,64 @@ func _spawn_all_populations() -> void:
 			s_cfg["bmin"] = sm["bmin"]
 			s_cfg["bmax"] = sm["bmax"]
 		_spawn_actor(s_cfg)
+
+	_spawn_roadside_travelers()
+
+
+func _spawn_roadside_travelers() -> void:
+	var traveler_defs := [
+		{
+			"name": "Wandering Peddler",
+			"glb": "res://assets/npcs/Rogue.glb",
+			"role": LivingActor.RoleKind.MERCHANT,
+			"pos": Vector2(-55.0, 82.0),
+			"patrol": [Vector2(-55.0, 82.0), Vector2(-135.0, 175.0), Vector2(-210.0, 248.0), Vector2(-135.0, 175.0)],
+		},
+		{
+			"name": "Trail Pilgrim",
+			"glb": "res://assets/npcs/Mage.glb",
+			"role": LivingActor.RoleKind.ARTISAN,
+			"pos": Vector2(88.0, 74.0),
+			"patrol": [Vector2(88.0, 74.0), Vector2(185.0, 158.0), Vector2(285.0, 300.0), Vector2(185.0, 158.0)],
+		},
+		{
+			"name": "Foothill Herbalist",
+			"glb": "res://assets/npcs/Barbarian.glb",
+			"role": LivingActor.RoleKind.ARTISAN,
+			"pos": Vector2(78.0, -64.0),
+			"patrol": [Vector2(78.0, -64.0), Vector2(142.0, -118.0), Vector2(198.0, -160.0), Vector2(142.0, -118.0)],
+		},
+		{
+			"name": "Coastal Courier",
+			"glb": "res://assets/npcs/Knight.glb",
+			"role": LivingActor.RoleKind.MERCHANT,
+			"pos": Vector2(560.0, 2060.0),
+			"patrol": [Vector2(560.0, 2060.0), Vector2(590.0, 2140.0), Vector2(640.0, 2320.0), Vector2(590.0, 2140.0)],
+		},
+	]
+	for td: Dictionary in traveler_defs:
+		var pts: Array[Vector2] = []
+		pts.assign(td["patrol"])
+		_spawn_actor({
+			"name": String(td["name"]),
+			"category": "npc",
+			"glb": String(td["glb"]),
+			"scale": 1.24,
+			"faction": LivingActor.Faction.NEUTRAL,
+			"role": td["role"],
+			"attack_kind": LivingActor.AttackKind.MELEE,
+			"pos_xz": td["pos"] as Vector2,
+			"patrol": pts,
+			"hp": 120.0,
+			"walk_spd": 2.4,
+			"run_spd": 4.8,
+			"range": 2.0,
+			"aggro": 0.0,
+			"dmg": 0.0,
+			"cd": 1.5,
+			"hp_h": 3.0,
+			"rad": 0.75,
+		})
 
 
 func _spawn_actor(cfg: Dictionary) -> LivingActor:

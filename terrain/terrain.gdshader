@@ -175,6 +175,48 @@ void fragment() {
 		g_col = mix(g_col, verge_rock, plaza_verge * 0.68);
 	}
 
+	// Northern Subalpine Pine-Duff & Slate Region (z < -420) + Alpine Hot Springs Travertine (12, -760)
+	if (v_xz.y < -420.0 && v_world_y > beach_height + 1.0) {
+		float north_biome = smoothstep(-420.0, -700.0, v_xz.y + w_noise * 2.2) * (1.0 - v_rock_mask * 0.45);
+		vec3 subalpine_duff = mix(vec3(0.026, 0.042, 0.018), vec3(0.052, 0.050, 0.044), smoothstep(0.24, 0.78, v_med_pat));
+		g_col = mix(g_col, subalpine_duff, north_biome * 0.62);
+	}
+	vec2 rel_hs = v_xz - vec2(12.0, -760.0);
+	float hs_along = dot(rel_hs, vec2(0.7071, 0.7071));
+	float hs_perp = dot(rel_hs, vec2(-0.7071, 0.7071));
+	float hs_ell = length(vec2(hs_along / 22.0, hs_perp / 14.0));
+	if (hs_ell < 2.2) {
+		float w_rim = 1.0 - smoothstep(0.95, 2.05, hs_ell + w_noise * 0.045);
+		vec3 alpine_gravel = mix(vec3(0.036, 0.044, 0.030), vec3(0.062, 0.064, 0.052), smoothstep(0.24, 0.78, v_med_pat));
+		g_col = mix(g_col, alpine_gravel, w_rim * 0.72 * smoothstep(0.50, 0.85, v_upness));
+		float w_basin = 1.0 - smoothstep(0.55, 1.15, hs_ell + w_noise * 0.03);
+		vec3 travertine = mix(vec3(0.088, 0.096, 0.086), vec3(0.118, 0.124, 0.112), smoothstep(0.22, 0.76, v_macro_pat * 0.55 + v_med_pat * 0.45));
+		g_col = mix(g_col, travertine, w_basin * 0.82);
+	}
+
+	// Western Amber Mesa Steppe Region (x < -260) + Box-Canyon Wadi Oasis (-920, -110) — Linear RGB!
+	if (v_xz.x < -240.0 && v_xz.y > -480.0 && v_xz.y < 680.0 && v_world_y > beach_height + 1.2) {
+		float west_fade = smoothstep(-240.0, -540.0, v_xz.x + w_noise * 3.0) * smoothstep(-480.0, -240.0, v_xz.y) * (1.0 - smoothstep(420.0, 680.0, v_xz.y));
+		vec3 steppe_ochre = mix(vec3(0.068, 0.036, 0.015), vec3(0.118, 0.062, 0.024), smoothstep(0.22, 0.80, v_macro_pat * 0.55 + v_med_pat * 0.45));
+		if (v_rock_mask > 0.005) {
+			float iron_band = 0.5 + 0.5 * sin(v_world_y * 0.38 + v_macro_pat * 2.4);
+			steppe_ochre = mix(steppe_ochre, vec3(0.052, 0.026, 0.012), iron_band * v_rock_mask * 0.55);
+		}
+		g_col = mix(g_col, steppe_ochre, west_fade * 0.78);
+	}
+	vec2 rel_oa = v_xz - vec2(-920.0, -110.0);
+	float oa_along = dot(rel_oa, vec2(0.80, -0.60));
+	float oa_perp = dot(rel_oa, vec2(0.60, 0.80)) - 1.6 * sin(oa_along * 0.14);
+	float oa_wadi = length(vec2(oa_along / 24.0, oa_perp / 13.0));
+	if (oa_wadi < 2.6) {
+		float lush_bank = (1.0 - smoothstep(0.75, 1.35, oa_wadi + w_noise * 0.04)) * smoothstep(-10.0, 12.0, oa_perp + 14.0);
+		vec3 oasis_loam = mix(vec3(0.022, 0.048, 0.016), grass_mid_color * 0.90, smoothstep(0.25, 0.75, v_med_pat));
+		g_col = mix(g_col, oasis_loam, lush_bank * 0.82);
+		float w_sand = 1.0 - smoothstep(0.45, 0.92, oa_wadi + w_noise * 0.025);
+		vec3 wet_oasis_sand = mix(vec3(0.088, 0.062, 0.030), vec3(0.115, 0.082, 0.042), smoothstep(0.25, 0.75, v_med_pat));
+		g_col = mix(g_col, wet_oasis_sand, w_sand * 0.88);
+	}
+
 	// 1c. Winding Continent Dirt Trails linking World Hubs (zero fragment noise!)
 	if (v_world_y > beach_height + 0.8 && v_world_y < 105.0) {
 		float trail_mask = 0.0;

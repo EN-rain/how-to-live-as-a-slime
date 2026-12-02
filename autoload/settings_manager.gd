@@ -165,6 +165,14 @@ const DEFAULTS: Dictionary = {
 		"invert_y": false,
 		"zoom_speed": 0.30,
 	},
+	"mobile": {
+		"joystick_size": 1.0,
+		"joystick_x": 0.0,
+		"joystick_y": 0.0,
+		"buttons_size": 1.0,
+		"buttons_x": 0.0,
+		"buttons_y": 0.0,
+	},
 	"accessibility": {
 		"reduce_motion": false,
 		"high_contrast": false,

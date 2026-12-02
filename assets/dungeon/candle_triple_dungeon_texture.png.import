@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://civ7k57pfw8c7"
 path.s3tc="res://.godot/imported/candle_triple_dungeon_texture.png-5c7046f10973a17061979f59150c2770.s3tc.ctex"
+path.etc2="res://.godot/imported/candle_triple_dungeon_texture.png-5c7046f10973a17061979f59150c2770.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/dungeon/candle_triple_dungeon_texture.png"
-dest_files=["res://.godot/imported/candle_triple_dungeon_texture.png-5c7046f10973a17061979f59150c2770.s3tc.ctex"]
+dest_files=["res://.godot/imported/candle_triple_dungeon_texture.png-5c7046f10973a17061979f59150c2770.s3tc.ctex", "res://.godot/imported/candle_triple_dungeon_texture.png-5c7046f10973a17061979f59150c2770.etc2.ctex"]
 
 [params]
 

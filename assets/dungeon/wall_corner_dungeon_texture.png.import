@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://bdvggbjbd1aff"
 path.s3tc="res://.godot/imported/wall_corner_dungeon_texture.png-ca1e54a5770e9b4c1943437f36e05cbc.s3tc.ctex"
+path.etc2="res://.godot/imported/wall_corner_dungeon_texture.png-ca1e54a5770e9b4c1943437f36e05cbc.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/dungeon/wall_corner_dungeon_texture.png"
-dest_files=["res://.godot/imported/wall_corner_dungeon_texture.png-ca1e54a5770e9b4c1943437f36e05cbc.s3tc.ctex"]
+dest_files=["res://.godot/imported/wall_corner_dungeon_texture.png-ca1e54a5770e9b4c1943437f36e05cbc.s3tc.ctex", "res://.godot/imported/wall_corner_dungeon_texture.png-ca1e54a5770e9b4c1943437f36e05cbc.etc2.ctex"]
 
 [params]
 

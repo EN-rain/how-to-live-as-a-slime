@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://b3wv2qsmsbs8m"
 path.s3tc="res://.godot/imported/Birb_Tex_Sparrow.png-4fddea64fc8b10c731117d9d8ed44af7.s3tc.ctex"
+path.etc2="res://.godot/imported/Birb_Tex_Sparrow.png-4fddea64fc8b10c731117d9d8ed44af7.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/animals/Birb_Tex_Sparrow.png"
-dest_files=["res://.godot/imported/Birb_Tex_Sparrow.png-4fddea64fc8b10c731117d9d8ed44af7.s3tc.ctex"]
+dest_files=["res://.godot/imported/Birb_Tex_Sparrow.png-4fddea64fc8b10c731117d9d8ed44af7.s3tc.ctex", "res://.godot/imported/Birb_Tex_Sparrow.png-4fddea64fc8b10c731117d9d8ed44af7.etc2.ctex"]
 
 [params]
 

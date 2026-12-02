@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://cdee5dbuq0011"
 path.s3tc="res://.godot/imported/banner_shield_blue_dungeon_texture.png-c2d1530a2c7b68e8873c87d45197b03e.s3tc.ctex"
+path.etc2="res://.godot/imported/banner_shield_blue_dungeon_texture.png-c2d1530a2c7b68e8873c87d45197b03e.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/dungeon/banner_shield_blue_dungeon_texture.png"
-dest_files=["res://.godot/imported/banner_shield_blue_dungeon_texture.png-c2d1530a2c7b68e8873c87d45197b03e.s3tc.ctex"]
+dest_files=["res://.godot/imported/banner_shield_blue_dungeon_texture.png-c2d1530a2c7b68e8873c87d45197b03e.s3tc.ctex", "res://.godot/imported/banner_shield_blue_dungeon_texture.png-c2d1530a2c7b68e8873c87d45197b03e.etc2.ctex"]
 
 [params]
 

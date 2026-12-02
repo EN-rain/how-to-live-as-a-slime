@@ -4,15 +4,16 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://c70t4kbk5ji2g"
 path.s3tc="res://.godot/imported/T_Plaster_BaseColor.png-06efc67e0e449065fd33f0e6895e438d.s3tc.ctex"
+path.etc2="res://.godot/imported/T_Plaster_BaseColor.png-06efc67e0e449065fd33f0e6895e438d.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 
 [deps]
 
 source_file="res://assets/village/T_Plaster_BaseColor.png"
-dest_files=["res://.godot/imported/T_Plaster_BaseColor.png-06efc67e0e449065fd33f0e6895e438d.s3tc.ctex"]
+dest_files=["res://.godot/imported/T_Plaster_BaseColor.png-06efc67e0e449065fd33f0e6895e438d.s3tc.ctex", "res://.godot/imported/T_Plaster_BaseColor.png-06efc67e0e449065fd33f0e6895e438d.etc2.ctex"]
 
 [params]
 

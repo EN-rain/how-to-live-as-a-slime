@@ -4,8 +4,9 @@ importer="texture"
 type="CompressedTexture2D"
 uid="uid://ccfq5sae5lofd"
 path.s3tc="res://.godot/imported/floor_tile_large_dungeon_texture.png-2c4362d52f7702a5e22a1fc2db9e7022.s3tc.ctex"
+path.etc2="res://.godot/imported/floor_tile_large_dungeon_texture.png-2c4362d52f7702a5e22a1fc2db9e7022.etc2.ctex"
 metadata={
-"imported_formats": ["s3tc_bptc"],
+"imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
 }
 generator_parameters={
@@ -15,7 +16,7 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/dungeon/floor_tile_large_dungeon_texture.png"
-dest_files=["res://.godot/imported/floor_tile_large_dungeon_texture.png-2c4362d52f7702a5e22a1fc2db9e7022.s3tc.ctex"]
+dest_files=["res://.godot/imported/floor_tile_large_dungeon_texture.png-2c4362d52f7702a5e22a1fc2db9e7022.s3tc.ctex", "res://.godot/imported/floor_tile_large_dungeon_texture.png-2c4362d52f7702a5e22a1fc2db9e7022.etc2.ctex"]
 
 [params]
 
