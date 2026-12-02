@@ -1,7 +1,7 @@
 [gd_scene format=3 uid="uid://drulaqw3tv8fk"]
 
 [ext_resource type="Shader" uid="uid://cdylotpifnx5w" path="res://shaders/slime.gdshader" id="1_shader"]
-[ext_resource type="Script" uid="uid://d0v3rofmqon45" path="res://scripts/slime.gd" id="2_script"]
+[ext_resource type="Script" path="res://scripts/Slime.cs" id="2_script"]
 
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_instance"]
 render_priority = 0

@@ -1,6 +1,6 @@
 [gd_scene format=3]
 
-[ext_resource type="Script" path="res://regions/village/village_region.gd" id="1_reg"]
+[ext_resource type="Script" path="res://regions/village/VillageRegion.cs" id="1_reg"]
 [ext_resource type="Resource" path="res://regions/village/village_default_profile.tres" id="2_prof"]
 
 [node name="VillageRegion" type="Node3D"]

@@ -12,13 +12,12 @@ config_version=5
 
 config/name="How to Live as a Slime"
 run/main_scene="res://main_menu/main_menu.tscn"
-config/features=PackedStringArray("4.6", "Mobile")
+config/features=PackedStringArray("4.6", "C#", "Mobile")
 config/icon="res://icon.svg"
 
 [autoload]
 
-MCPRuntimeServer="*res://addons/godot_mcp_toolkit/runtime/mcp_runtime_server.gd"
-SettingsManager="*res://autoload/settings_manager.gd"
+SettingsManager="*res://autoload/SlimeSettings.cs"
 
 [display]
 
@@ -27,11 +26,7 @@ window/stretch/aspect="expand"
 
 [dotnet]
 
-project/assembly_name="New Game Project"
-
-[editor_plugins]
-
-enabled=PackedStringArray("res://addons/godot_mcp_toolkit/plugin.cfg")
+project/assembly_name="HowToLiveAsASlime"
 
 [input]
 

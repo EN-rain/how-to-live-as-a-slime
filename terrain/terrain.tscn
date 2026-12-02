@@ -1,6 +1,6 @@
 [gd_scene format=3]
 
-[ext_resource type="Script" path="res://terrain/terrain.gd" id="1_terrain_script"]
+[ext_resource type="Script" path="res://terrain/TerrainScene.cs" id="1_terrain_script"]
 [ext_resource type="Shader" path="res://terrain/terrain.gdshader" id="2_terrain_shader"]
 [ext_resource type="Shader" path="res://terrain/grass.gdshader" id="3_grass_shader"]
 [ext_resource type="Shader" path="res://terrain/water.gdshader" id="4_water_shader"]

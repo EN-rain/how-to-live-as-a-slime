@@ -21,3 +21,9 @@ watchdog.log
 # Exported binaries
 /builds/
 *.apk
+
+# C# / .NET build outputs
+bin/
+obj/
+*.csproj.user
+.vs/

@@ -1,6 +1,6 @@
 [gd_scene format=3 uid="uid://c6n3v7y8m5p2q"]
 
-[ext_resource type="Script" path="res://main_menu/main_menu.gd" id="1_menu_script"]
+[ext_resource type="Script" path="res://main_menu/MainMenu.cs" id="1_menu_script"]
 
 [node name="MainMenu" type="Control" node_paths=PackedStringArray("play_btn", "guide_btn", "settings_btn", "credits_btn", "quit_btn", "sheet_holder", "guide_card", "settings_card", "credits_card", "guide_tab_bar", "guide_pages_container", "controls_binding_grid", "gate_width_slider", "gate_width_val_lbl", "gate_status_lbl", "settings_tab_bar", "settings_pages_container", "settings_reset_btn", "win_mode_opt", "res_opt", "vsync_chk", "fps_opt", "ui_scale_slider", "ui_scale_val", "preset_opt", "msaa_opt", "shadow_opt", "grass_slider", "grass_val", "jiggle_slider", "jiggle_val", "master_vol_slider", "master_vol_val", "music_vol_slider", "music_vol_val", "sfx_vol_slider", "sfx_vol_val", "ui_vol_slider", "ui_vol_val", "mute_unfocused_chk", "sens_slider", "sens_val", "zoom_slider", "zoom_val", "invert_y_chk", "rebind_container", "reduce_motion_chk", "high_contrast_chk", "text_scale_slider", "text_scale_val", "night_mode_chk", "hud_hints_chk", "quit_modal_bg", "quit_stay_btn", "quit_confirm_btn", "loading_overlay", "loading_bar", "loading_status_lbl")]
 layout_mode = 3
@@ -777,7 +777,7 @@ text = "How to Live as a Slime
 
 Engine: Godot 4.6 Forward+
 Physics: Jolt Physics 3D
-Language: GDScript"
+Language: C# (.NET 8)"
 autowrap_mode = 3
 
 [node name="QuitModalOverlay" type="ColorRect" parent="."]

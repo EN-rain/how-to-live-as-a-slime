@@ -1,6 +1,6 @@
 [gd_scene format=3]
 
-[ext_resource type="Script" path="res://regions/webwood/webwood_region.gd" id="1_region"]
+[ext_resource type="Script" path="res://regions/webwood/WebwoodRegion.cs" id="1_region"]
 [ext_resource type="Resource" path="res://regions/webwood/webwood_default_profile.tres" id="2_profile"]
 
 [node name="WebwoodRegion" type="Node3D"]

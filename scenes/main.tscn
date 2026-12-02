@@ -2,14 +2,14 @@
 
 [ext_resource type="Shader" uid="uid://cdylotpifnx5w" path="res://shaders/slime.gdshader" id="1_slime_shader"]
 [ext_resource type="PackedScene" path="res://scenes/slime.tscn" id="8_slime_scene"]
-[ext_resource type="Script" uid="uid://be8ahyc03pcny" path="res://scripts/orbit_camera.gd" id="4_orbit_script"]
+[ext_resource type="Script" path="res://scripts/OrbitCamera.cs" id="4_orbit_script"]
 [ext_resource type="Shader" uid="uid://qeelh8bvw3or" path="res://shaders/floor.gdshader" id="5_floor_shader"]
-[ext_resource type="Script" uid="uid://bsn3fclfde6cq" path="res://scripts/props.gd" id="6_props_script"]
-[ext_resource type="Script" uid="uid://b1jvytjt3j1k4" path="res://scripts/hud.gd" id="7_hud_script"]
+[ext_resource type="Script" path="res://scripts/SlimeProps.cs" id="6_props_script"]
+[ext_resource type="Script" path="res://scripts/SlimeHud.cs" id="7_hud_script"]
 [ext_resource type="PackedScene" path="res://terrain/terrain.tscn" id="9_terrain_scene"]
-[ext_resource type="Script" path="res://scripts/world_time_weather.gd" id="10_time_weather"]
-[ext_resource type="Script" path="res://scripts/world_ecosystem.gd" id="11_world_ecosystem"]
-[ext_resource type="Script" path="res://scripts/ambient_bgm.gd" id="12_ambient_bgm"]
+[ext_resource type="Script" path="res://scripts/WorldTimeWeather.cs" id="10_time_weather"]
+[ext_resource type="Script" path="res://scripts/WorldEcosystem.cs" id="11_world_ecosystem"]
+[ext_resource type="Script" path="res://scripts/AmbientBgm.cs" id="12_ambient_bgm"]
 
 [sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_world"]
 sky_top_color = Color(0.384, 0.635, 0.878, 1)

@@ -1,6 +1,6 @@
 [gd_resource type="Resource" script_class="ActorArchetype" load_steps=2 format=3]
 
-[ext_resource type="Script" path="res://resources/actors/actor_archetype.gd" id="1_arch"]
+[ext_resource type="Script" path="res://resources/actors/ActorArchetype.cs" id="1_arch"]
 
 [resource]
 script = ExtResource("1_arch")

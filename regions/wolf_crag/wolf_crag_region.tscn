@@ -1,6 +1,6 @@
 [gd_scene format=3]
 
-[ext_resource type="Script" path="res://regions/wolf_crag/wolf_crag_region.gd" id="1_reg"]
+[ext_resource type="Script" path="res://regions/wolf_crag/WolfCragRegion.cs" id="1_reg"]
 [ext_resource type="Resource" path="res://regions/wolf_crag/wolf_crag_default_profile.tres" id="2_prof"]
 
 [node name="WolfCragRegion" type="Node3D"]

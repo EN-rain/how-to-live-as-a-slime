@@ -1,13 +1,13 @@
 [gd_scene format=3]
 
-[ext_resource type="Script" path="res://terrain/cave_system.gd" id="1_gyf7h"]
+[ext_resource type="Script" path="res://terrain/CaveSystem.cs" id="1_gyf7h"]
 [ext_resource type="Resource" path="res://terrain/cave/default_bake_config.tres" id="2_ij06e"]
 [ext_resource type="Resource" path="res://terrain/cave/default_scatter_config.tres" id="3_nmi1j"]
 [ext_resource type="Resource" path="res://terrain/cave/default_water_config.tres" id="4_vrh38"]
 [ext_resource type="Resource" path="res://terrain/cave/cave_layout.tres" id="5_n61q4"]
-[ext_resource type="Script" path="res://terrain/cave/nodes/cave_origin_node.gd" id="6_eopc0"]
-[ext_resource type="Script" path="res://terrain/cave/nodes/cave_tunnel_node.gd" id="7_f5pv4"]
-[ext_resource type="Script" path="res://terrain/cave/nodes/cave_chamber_node.gd" id="8_selml"]
+[ext_resource type="Script" path="res://terrain/cave/nodes/CaveOriginNode.cs" id="6_eopc0"]
+[ext_resource type="Script" path="res://terrain/cave/nodes/CaveTunnelNode.cs" id="7_f5pv4"]
+[ext_resource type="Script" path="res://terrain/cave/nodes/CaveChamberNode.cs" id="8_selml"]
 
 [sub_resource type="Curve3D" id="Curve3D_leg16"]
 _data = {

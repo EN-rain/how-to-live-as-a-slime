@@ -1,6 +1,6 @@
 [gd_resource type="Resource" script_class="CaveLayoutData" format=3]
 
-[ext_resource type="Script" path="res://terrain/cave/resources/cave_layout_data.gd" id="1_oevic"]
+[ext_resource type="Script" path="res://terrain/cave/resources/CaveLayoutData.cs" id="1_oevic"]
 
 [resource]
 script = ExtResource("1_oevic")
