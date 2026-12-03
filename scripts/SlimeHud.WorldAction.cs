@@ -7,7 +7,8 @@ public partial class SlimeHud
     private CenterContainer _worldActionRow;
     private Label _worldActionText;
 
-    // Keep the passenger hint in the lower safe area, clear of the sky dial.
+    // A single action sits in the lower safe area. A billboard over a tall
+    // villager used to clip against the edge or disappear behind the dial.
     internal void SetWorldAction(string verb, Color ink)
     {
         if (_worldActionRow == null)
@@ -44,6 +45,13 @@ public partial class SlimeHud
         _worldActionText.Text = verb ?? "";
         _worldActionText.AddThemeColorOverride("font_color", ink);
         RefreshWorldAction();
+    }
+
+    // Teleporting and respawning both abandon the current conversation.
+    internal void ClearPriorLocationHint()
+    {
+        _toast_timer = 0f;
+        if (IsInstanceValid(_toast_pill)) _toast_pill.Visible = false;
     }
 
     private void RefreshWorldAction()

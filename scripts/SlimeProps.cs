@@ -63,15 +63,15 @@ public partial class SlimeProps : Node3D
     public GDict _collider_shape_cache = new GDict();
     public List<SlimeProps.PropData> active_eating_props = new List<SlimeProps.PropData>();
     public const float GRID_CELL = 10.0f;
-    public GDict _grid = new GDict();
+    private readonly Dictionary<Vector2I, List<PropData>> _grid = new();
     public GArray _candidate_passage_pairs = new GArray();
     public int _spawned_total = 0;
     public List<Slime> _slime_pool = new List<Slime>();
     public Vector3[] _eat_pos_buf = Array.Empty<Vector3>();
     public Vector3[] _eat_param_buf = Array.Empty<Vector3>();
-    public List<GDict> _village_edibles = new List<GDict>();
-    public bool _village_edibles_built = false;
-    public StaticBody3D _village_colliders_body = null;
+    private readonly List<PropData> _edibleScratch = new(16);
+    private float _hintAfter = -1f;
+    private static readonly StringName CaveCrystal = new("cave_crystals");
     public List<GDict> _transient_eaten_nodes = new List<GDict>();
     public Node _cached_terrain = null;
     public Vector3[] _box_half_buf = Array.Empty<Vector3>();
@@ -146,6 +146,11 @@ public partial class SlimeProps : Node3D
         public bool use_equiv_dim = false;
         public StringName external_group = new StringName("");
         public bool _is_relaxing = false;
+        public string food_name = "";
+        public float last_refusal = -10f;
+        public Vector3 intake_offset;
+        public float intake_time;
+        public float digest_time;
 
         public float _poly_area(float r)
         {
@@ -341,11 +346,16 @@ public partial class SlimeProps : Node3D
             {
                 continue;
             }
-            if (!(s.is_merging))
+            if (!s.is_merging && !s.is_budding && !s.is_fissioning && !s.is_dead &&
+                !s.dev_mode && !s._is_sleeping)
             {
                 _register_motor_contacts(s, dt);
                 _process_edible_props(s, dt);
                 _process_world_eating(s, dt);
+            }
+            else if (s.pressing_props.Count != 0)
+            {
+                s.pressing_props.Clear();
             }
             _update_inside_props(s, dt);
             _update_slime_splat(s, dt);
@@ -899,62 +909,42 @@ public partial class SlimeProps : Node3D
         return new Vector2I(floori((pos.X / GRID_CELL)), floori((pos.Z / GRID_CELL)));
     }
 
-    public void _grid_insert(SlimeProps.PropData p)
+    public void _grid_insert(PropData p)
     {
-        Vector2I k = _grid_key(p.mesh.GlobalPosition);
-        Variant bucket = DGet(_grid, k);
-        if ((bucket.VariantType == Variant.Type.Nil))
-        {
-            bucket = new GArray();
-            _grid[k] = bucket;
-        }
-        VArr(bucket).Add(p);
+        var key = _grid_key(p.mesh.GlobalPosition);
+        if (!_grid.TryGetValue(key, out var bucket))
+            _grid.Add(key, bucket = new List<PropData>(4));
+        bucket.Add(p);
     }
 
-    public void _grid_remove(SlimeProps.PropData p)
+    public void _grid_remove(PropData p)
     {
-        if ((p.mesh == null))
-        {
-            return;
-        }
-        Variant bucket = DGet(_grid, _grid_key(p.mesh.GlobalPosition));
-        if ((bucket.VariantType != Variant.Type.Nil))
-        {
-            VArr(bucket).Remove(p);
-        }
+        if (!is_instance_valid(p.mesh)) return;
+        var key = _grid_key(p.mesh.GlobalPosition);
+        if (!_grid.TryGetValue(key, out var bucket)) return;
+        bucket.Remove(p);
+        if (bucket.Count == 0) _grid.Remove(key);
     }
 
-    public void query_nearby_props_into(Vector2 xz, float radius, List<SlimeProps.PropData> @out)
+    // Shared by intake, AI and gel deformation. These are per-tick probes;
+    // avoid converting every cell and item to and from a Godot Variant.
+    public void query_nearby_props_into(Vector2 xz, float radius, List<PropData> result)
     {
-        @out.Clear();
-        float r2 = (radius * radius);
-        int x0 = floori((((xz.X - radius)) / GRID_CELL));
-        int x1 = floori((((xz.X + radius)) / GRID_CELL));
-        int z0 = floori((((xz.Y - radius)) / GRID_CELL));
-        int z1 = floori((((xz.Y + radius)) / GRID_CELL));
-        for (int cx = x0; cx < (x1 + 1); cx++)
+        result.Clear();
+        if (_grid.Count == 0) return;
+        float r2 = radius * radius;
+        int x0 = floori((xz.X - radius) / GRID_CELL), x1 = floori((xz.X + radius) / GRID_CELL);
+        int z0 = floori((xz.Y - radius) / GRID_CELL), z1 = floori((xz.Y + radius) / GRID_CELL);
+        for (int cx = x0; cx <= x1; cx++)
+        for (int cz = z0; cz <= z1; cz++)
         {
-            for (int cz = z0; cz < (z1 + 1); cz++)
+            if (!_grid.TryGetValue(new Vector2I(cx,cz), out var bucket)) continue;
+            foreach (var p in bucket)
             {
-                Variant bucket = DGet(_grid, new Vector2I(cx, cz));
-                if ((bucket.VariantType == Variant.Type.Nil))
-                {
-                    continue;
-                }
-                foreach (Variant p in VArr(bucket))
-                {
-                    MeshInstance3D m = VObj<MeshInstance3D>(p.AsGodotObject().Get("mesh"));
-                    if (((m == null) || !(is_instance_valid(m))))
-                    {
-                        continue;
-                    }
-                    float dx = (m.GlobalPosition.X - xz.X);
-                    float dz = (m.GlobalPosition.Z - xz.Y);
-                    if ((((dx * dx) + (dz * dz)) <= r2))
-                    {
-                        @out.Add((SlimeProps.PropData)p);
-                    }
-                }
+                if (!is_instance_valid(p.mesh)) continue;
+                var pos = p.mesh.GlobalPosition;
+                float dx = pos.X - xz.X, dz = pos.Z - xz.Y;
+                if (dx*dx + dz*dz <= r2) result.Add(p);
             }
         }
     }
@@ -966,9 +956,8 @@ public partial class SlimeProps : Node3D
         return @out;
     }
 
-    public List<Rid> rids_edible_by(Slime s)
+    internal void AddFoodExclusions(Slime s, List<Rid> rids)
     {
-        List<Rid> rids = new List<Rid>();
         foreach (SlimeProps.PropData p in active_eating_props)
         {
             if (((p.eater == s) && (p.body != null)))
@@ -976,14 +965,12 @@ public partial class SlimeProps : Node3D
                 rids.Add(p.body.GetRid());
             }
         }
-        foreach (Variant p in s.pressing_props)
+        foreach (Variant item in s.pressing_props)
         {
-            if (((((p.AsGodotObject().Get("body").VariantType != Variant.Type.Nil) && (VInt(p.AsGodotObject().Get("state")) == STATE_IDLE)) && (VObj<Slime>(p.AsGodotObject().Get("last_presser")) == s)) && (VFloat(p.AsGodotObject().Get("engulf_front")) >= 0.85f)))
-            {
-                rids.Add((Rid)CallMethod(p.AsGodotObject().Get("body").AsGodotObject(), "get_rid"));
-            }
+            if (item.AsGodotObject() is PropData p && p.state == STATE_IDLE &&
+                p.last_presser == s && p.engulf_front >= .85f && is_instance_valid(p.body))
+                rids.Add(p.body.GetRid());
         }
-        return rids;
     }
 
     public SlimeProps.PropData _prop_of_body(GodotObject body)
@@ -1243,186 +1230,16 @@ public partial class SlimeProps : Node3D
         _transient_eaten_nodes.Add(new GDict { { "node", mi }, { "eater", eater }, { "start_pos", world_xf.Origin }, { "start_scale", world_xf.Basis.get_scale() }, { "t", 0.0f }, { "dur", 0.42f } });
     }
 
-    public void _ensure_village_edibles()
-    {
-        if (_village_edibles_built)
-        {
-            return;
-        }
-        _village_edibles_built = true;
-        if (((_cached_terrain == null) || !(is_instance_valid(_cached_terrain))))
-        {
-            _cached_terrain = ((GetParent() != null) ? GetParent().GetNodeOrNull("TerrainScene") : null);
-        }
-        if ((_cached_terrain == null))
-        {
-            return;
-        }
-        Node v_root = _cached_terrain.GetNodeOrNull("Village");
-        if ((v_root == null))
-        {
-            return;
-        }
-        _village_colliders_body = (v_root.GetNodeOrNull("VillageColliders") as StaticBody3D);
-        GDict skip_names = new GDict { { "VillageColliders", true }, { "CobblestoneNetwork", true }, { "PierPathway", true }, { "CottageCobbleSpur", true }, { "HarborWater", true }, { "CanalWater", true } };
-        List<Node> stack = new List<Node>();
-        foreach (Node ch in v_root.GetChildren())
-        {
-            if (!(skip_names.ContainsKey(ch.Name)))
-            {
-                stack.Add(ch);
-            }
-        }
-        while (!((stack.Count == 0)))
-        {
-            Node cur = (PopBack(stack) as Node);
-            if ((((cur == null) || !(is_instance_valid(cur))) || skip_names.ContainsKey(cur.Name)))
-            {
-                continue;
-            }
-            if (((cur is Node3D) && (((((((((((Node3D)cur).Name.ToString().StartsWith("House_") || ((Node3D)cur).Name.ToString().StartsWith("Cottage")) || ((Node3D)cur).Name.ToString().StartsWith("Tavern")) || ((Node3D)cur).Name.ToString().StartsWith("Chapel")) || ((Node3D)cur).Name.ToString().StartsWith("Town_")) || ((Node3D)cur).Name.ToString().StartsWith("Market")) || ((Node3D)cur).Name.ToString().StartsWith("Well")) || ((Node3D)cur).Name.ToString().StartsWith("Prop")) || (((Node3D)cur) is MeshInstance3D)))))
-            {
-                Node3D n3 = (((Node3D)cur) as Node3D);
-                Aabb aabb = _compute_subtree_world_aabb(n3);
-                if ((((aabb.Size.LengthSquared() > 0.01f) && (aabb.Size.Y < 28.0f)) && (maxf(aabb.Size.X, aabb.Size.Z) < 28.0f)))
-                {
-                    Vector3 half = (aabb.Size * 0.5f);
-                    float vol = maxf(0.4f, (((half.X * half.Y) * half.Z) * 2.4f));
-                    _village_edibles.Add(new GDict { { "node", n3 }, { "pos", aabb.GetCenter() }, { "half", half }, { "vol", vol }, { "eaten", false } });
-                    continue;
-                }
-            }
-            foreach (Node sub in cur.GetChildren())
-            {
-                stack.Add(sub);
-            }
-        }
-    }
-
-    public Aabb _compute_subtree_world_aabb(Node3D root)
-    {
-        Aabb box = new Aabb();
-        bool first = true;
-        List<Node> q = new List<Node> { root };
-        while (!((q.Count == 0)))
-        {
-            Node n = (PopBack(q) as Node);
-            if (((n is MeshInstance3D) && ((MeshInstance3D)n).IsInsideTree()))
-            {
-                MeshInstance3D mi = (((MeshInstance3D)n) as MeshInstance3D);
-                if ((mi.Mesh != null))
-                {
-                    Aabb lb = mi.Mesh.GetAabb();
-                    Transform3D xf = mi.GlobalTransform;
-                    GArray corners = new GArray { (xf * lb.Position), (xf * ((lb.Position + new Vector3(lb.Size.X, 0, 0)))), (xf * ((lb.Position + new Vector3(0, lb.Size.Y, 0)))), (xf * ((lb.Position + new Vector3(0, 0, lb.Size.Z)))), (xf * ((lb.Position + new Vector3(lb.Size.X, lb.Size.Y, 0)))), (xf * ((lb.Position + new Vector3(lb.Size.X, 0, lb.Size.Z)))), (xf * ((lb.Position + new Vector3(0, lb.Size.Y, lb.Size.Z)))), (xf * ((lb.Position + lb.Size))) };
-                    foreach (Variant c in corners)
-                    {
-                        if (first)
-                        {
-                            box = new Aabb(VVec3(c), Vector3.Zero);
-                            first = false;
-                        }
-                        else
-                        {
-                            box = box.Expand(VVec3(c));
-                        }
-                    }
-                }
-            }
-            foreach (Node ch in n.GetChildren())
-            {
-                q.Add(ch);
-            }
-        }
-        return box;
-    }
-
-    public void _disable_village_colliders_in_box(Vector3 box_center, Vector3 box_half)
-    {
-        if (((_village_colliders_body == null) || !(is_instance_valid(_village_colliders_body))))
-        {
-            return;
-        }
-        Vector3 exp_half = (box_half + new Vector3(0.6f, 0.8f, 0.6f));
-        foreach (Node ch in _village_colliders_body.GetChildren())
-        {
-            if ((ch is CollisionShape3D))
-            {
-                CollisionShape3D cs = (((CollisionShape3D)ch) as CollisionShape3D);
-                if (cs.Disabled)
-                {
-                    continue;
-                }
-                Vector3 d = ((cs.GlobalPosition - box_center)).Abs();
-                if ((((d.X <= exp_half.X) && (d.Y <= exp_half.Y)) && (d.Z <= exp_half.Z)))
-                {
-                    cs.Disabled = true;
-                }
-            }
-        }
-    }
-
+    // Buildings and batched shop displays are scenery. Loose produce is
+    // registered individually, with its own collider and measured portion;
+    // never delete another object's collider by overlap with a building AABB.
     public void _process_world_eating(Slime s, float _dt)
     {
-        if ((s.slime_scale < 1.15f))
-        {
-            return;
-        }
-        if (((_cached_terrain == null) || !(is_instance_valid(_cached_terrain))))
-        {
-            _cached_terrain = ((GetParent() != null) ? GetParent().GetNodeOrNull("TerrainScene") : null);
-        }
-        if ((((_cached_terrain != null) && (s.slime_scale >= 1.65f)) && _cached_terrain.HasMethod("try_eat_nearby_trees")))
-        {
-            _cached_terrain.Call("try_eat_nearby_trees", s, this);
-        }
-        Vector3 sp = s.GlobalPosition;
-        if ((new Vector2((sp.X - 590.0f), (sp.Z - 2120.0f)).Length() > 175.0f))
-        {
-            return;
-        }
-        _ensure_village_edibles();
-        float S = maxf(s.model.scale, 1e-4f);
-        float vis_r = ((s.model.rest_max_radius * S) * s.model.spread);
-        float sl_vol = s.get_volume();
-        float sl_h = (s.model.rest_full_height * S);
-        foreach (GDict ve in _village_edibles)
-        {
-            if (VBool(ve["eaten"]))
-            {
-                continue;
-            }
-            Node3D n3 = VObj<Node3D>(ve["node"]);
-            if (((n3 == null) || !(is_instance_valid(n3))))
-            {
-                ve["eaten"] = true;
-                continue;
-            }
-            Vector3 pos = VVec3(ve["pos"]);
-            Vector3 half = VVec3(ve["half"]);
-            float reach = ((vis_r + (maxf(half.X, half.Z) * 0.85f)) + 0.6f);
-            if ((new Vector2((pos.X - sp.X), (pos.Z - sp.Z)).Length() > reach))
-            {
-                continue;
-            }
-            float vol = VFloat(ve["vol"]);
-            float max_dim = (2.0f * maxf(half.X, maxf(half.Y, half.Z)));
-            float dim_ratio = (max_dim / maxf(sl_h, 1e-4f));
-            float vol_ratio = (vol / maxf(1e-4f, sl_vol));
-            if ((maxf(vol_ratio, pow(dim_ratio, 1.35f)) > 0.85f))
-            {
-                continue;
-            }
-            ve["eaten"] = true;
-            _disable_village_colliders_in_box(pos, half);
-            foreach (Node ch in n3.FindChildren("*", "CollisionShape3D", true, false))
-            {
-                ((ch as CollisionShape3D)).Disabled = true;
-            }
-            _transient_eaten_nodes.Add(new GDict { { "node", n3 }, { "eater", s }, { "start_pos", n3.GlobalPosition }, { "start_scale", n3.Scale }, { "t", 0.0f }, { "dur", 0.45f } });
-            s.add_volume(vol);
-            record_external_eat(1);
-        }
+        if (s.slime_scale < 1.65f || s.is_dead || s.dev_mode ||
+            !s.motor.on_ground || s.pre_move_velocity.LengthSquared() < .01f) return;
+        if (!is_instance_valid(_cached_terrain))
+            _cached_terrain = GetParent()?.GetNodeOrNull("TerrainScene");
+        if (_cached_terrain is TerrainScene terrain) terrain.try_eat_nearby_trees(s, this);
     }
 
     public void _update_transient_eaten(float dt)
@@ -1454,12 +1271,28 @@ public partial class SlimeProps : Node3D
 
     public void _begin_eating(SlimeProps.PropData p, Slime s)
     {
+        if (p == null || p.state != STATE_IDLE || p.is_static || !is_instance_valid(p.mesh) ||
+            !is_instance_valid(s) || s.is_dead || s.dev_mode || s.model == null) return;
         p.state = STATE_EATING;
         p.eater = s;
         p.last_presser = null;
         p.base_scale = p.mesh.Scale;
         p.t = 0.0f;
         p.start = p.mesh.GlobalPosition;
+        p.intake_offset = p.start - s.model.center();
+        float fraction = Mathf.Clamp(_prop_size_ratio(s, p) / .78f, 0f, 1f);
+        p.intake_time = Mathf.Max(.10f, tuning.eat_time * Mathf.Lerp(.28f, .66f, fraction));
+        p.digest_time = p.intake_time + Mathf.Max(.12f, tuning.eat_linger * Mathf.Lerp(.33f, .8f, fraction));
+        s.Swallow(p.start, fraction);
+        if (s == player_slime && s.time >= _hintAfter)
+        {
+            string name = FoodName(p);
+            if (name.Length != 0)
+            {
+                GetTree().CallGroup("hud", "show_toast", "Absorbed " + name, new Color("c3ebbc"), 1.3f);
+                _hintAfter = s.time + 1.1f;
+            }
+        }
         p.off = new Vector3((_rng.Randf() - 0.5f), (-0.1f + (_rng.Randf() * 0.3f)), (_rng.Randf() - 0.5f));
         p.total_mass = p.real_volume;
         p.absorbed_mass = 0.0f;
@@ -1484,136 +1317,87 @@ public partial class SlimeProps : Node3D
         EmitSignal(SignalName.eaten_changed, eaten);
     }
 
+    private static string FoodName(PropData p) => p.food_name.Length != 0 ? p.food_name :
+        p.external_group == CaveCrystal ? "cave crystal" : "";
+
     public void _process_edible_props(Slime s, float dt)
     {
-        float S = s.model.scale;
-        Vector3 sp = s.GlobalPosition;
-        Vector3 foot = s.model.foot;
-        float sdt = minf(dt, (1.0f / 30.0f));
-        float vis_r = ((s.model.rest_max_radius * S) * s.model.spread);
-        List<SlimeProps.PropData> nearby = query_nearby_props(new Vector2(sp.X, sp.Z), (vis_r + 2.5f));
-        foreach (SlimeProps.PropData p in nearby)
+        if (s.pressing_props.Count != 0) s.pressing_props.Clear();
+        if (s.is_dead || s.is_budding || s.is_fissioning || s.is_merging || s.dev_mode || dt <= 0f) return;
+        Vector3 center = s.model.center();
+        float reach = s.model.semi_a;
+        query_nearby_props_into(new Vector2(center.X, center.Z), reach + 2.5f, _edibleScratch);
+        foreach (PropData p in _edibleScratch)
         {
-            if (!(is_edible_by_push(s, p)))
-            {
-                if ((p.last_presser == s))
-                {
-                    p.engulf_front = maxf(0.0f, (p.engulf_front - (dt * 2.5f)));
-                }
-                continue;
-            }
-            MeshInstance3D m = p.mesh;
+            if (p.is_static || p.state != STATE_IDLE || !is_instance_valid(p.mesh)) continue;
+            Vector3 m = p.mesh.GlobalPosition;
             Vector3 he = _half_of(p);
-            float prop_top = (m.GlobalPosition.Y + he.Y);
-            float prop_bottom = (m.GlobalPosition.Y - he.Y);
-            if (((prop_top <= (foot.Y + (0.05f * S))) || (prop_bottom >= (foot.Y + s.model.full_height))))
+            Vector3 toFood = new(m.X - center.X, 0f, m.Z - center.Z);
+            if (toFood.LengthSquared() > Mathf.Pow(reach + p.fp + tuning.skin, 2f)) continue;
+            bool standing = s.motor.on_ground && s.motor.ground_body == p.body;
+            float bottom = m.Y - he.Y;
+            float top = m.Y + he.Y;
+            float support = s.model.contact_radius(bottom, top, out float y);
+            if (!standing && support <= 0f) continue;
+            if (standing) y = top;
+            Vector3 direction = toFood.Normalized();
+            float approach = s.pre_move_velocity.Dot(direction);
+            bool land = standing && s.motor.just_landed && s.motor.landing_impact_speed > 1f;
+            bool advancing = approach > .055f || land;
+            bool held = p.last_presser == s && p.engulf_front > 0f;
+            if (!advancing && !held) continue;
+            _compute_closest_and_normal(p, center with { Y = y });
+            Vector3 toFace = _cn_point - center;
+            toFace.Y = 0f;
+            float penetration = support - toFace.Length();
+            bool contact = standing || penetration >= -tuning.skin;
+            if (!contact || !s.motor.ContactVisible(m, p.body)) continue;
+
+            float ratio = _prop_size_ratio(s, p) / .78f;
+            if (ratio > 1f)
             {
-                if ((p.last_presser == s))
+                if (advancing && s == player_slime && s.time - p.last_refusal > 2.5f &&
+                    s.time >= _hintAfter && (penetration >= .03f || standing))
                 {
-                    p.engulf_front = maxf(0.0f, (p.engulf_front - (dt * 2.5f)));
+                    p.last_refusal = s.time;
+                    string what = FoodName(p);
+                    if (what.Length != 0)
+                    {
+                        GetTree().CallGroup("hud", "show_toast", "Too big to absorb yet: " + what,
+                            new Color("f7d89c"), 1.6f);
+                        _hintAfter = s.time + 1.45f;
+                    }
+                    s.trigger_poke(direction * s.tuning.reference_radius, -direction * .34f);
                 }
                 continue;
             }
-            float dx = (m.GlobalPosition.X - sp.X);
-            float dz = (m.GlobalPosition.Z - sp.Z);
-            float d = maxf(new Vector2(dx, dz).Length(), 1e-4f);
-            Vector3 dir = new Vector3((dx / d), 0.0f, (dz / d));
-            float ro = _horizontal_reach(p, -dir, foot.Y);
-            float gap = (d - ((vis_r + ro)));
-            float target = maxf(0.0f, -gap);
-            Vector3 v_check = ((s.pre_move_velocity.LengthSquared() > s.motor.velocity.LengthSquared()) ? s.pre_move_velocity : s.motor.velocity);
-            float inward_speed = ((v_check.X * dir.X) + (v_check.Z * dir.Z));
-            float size_ratio = clampf((_prop_size_ratio(s, p) / 0.78f), 0.0f, 1.0f);
-            float size_resistance = clampf((((size_ratio - 0.16f)) / 0.84f), 0.0f, 1.0f);
-            bool in_contact = (gap <= 0.15f);
-            bool actively_pushing = (in_contact && (inward_speed > 0.08f));
-            if (!(actively_pushing))
+            // The outer gel gathers a small bite as it passes over it. Bigger
+            // pieces must be pressed against; walking away releases them.
+            bool covered = penetration > support * .34f || standing;
+            if (!advancing && !(held && covered && approach >= -.04f)) continue;
+            if (p.last_presser != null && p.last_presser != s && is_instance_valid(p.last_presser))
             {
-                if ((p.last_presser == s))
-                {
-                    float pushback_rate = lerpf(1.6f, 3.8f, size_resistance);
-                    if ((((p.engulf_front > 0.01f) && (size_resistance > 0.12f)) && in_contact))
-                    {
-                        float recoil = (((1.2f + (3.2f * size_resistance))) * p.engulf_front);
-                        s.motor.velocity -= (dir * ((recoil * dt)));
-                    }
-                    p.engulf_front = maxf(0.0f, (p.engulf_front - (dt * pushback_rate)));
-                    float acc_r = ((140.0f * ((0.0f - p.pd))) - (8.0f * p.pv));
-                    p.pv += (acc_r * sdt);
-                    p.pd += (p.pv * sdt);
-                    if (((p.pd <= 0.001f) && (p.engulf_front <= 0.001f)))
-                    {
-                        p.pd = 0.0f;
-                        p.pv = 0.0f;
-                        p.engulf_front = 0.0f;
-                        p.last_presser = null;
-                        p.hold = 0.0f;
-                    }
-                }
-                continue;
-            }
-            if ((((p.last_presser != null) && (p.last_presser != s)) && is_instance_valid(p.last_presser)))
-            {
-                float dist_other = p.mesh.GlobalPosition.DistanceTo(p.last_presser.GlobalPosition);
-                float dist_me = p.mesh.GlobalPosition.DistanceTo(sp);
-                if ((dist_other < dist_me))
-                {
-                    continue;
-                }
+                if (m.DistanceSquaredTo(p.last_presser.GlobalPosition) <= m.DistanceSquaredTo(center)) continue;
+                p.engulf_front = 0f;
             }
             p.last_presser = s;
-            if (!(p._is_relaxing))
+            if (!p._is_relaxing)
             {
                 p._is_relaxing = true;
                 _relaxing_props.Add(p);
             }
-            float thr = ((ro * ((0.85f + (0.45f * size_ratio)))) + (0.1f * S));
-            float press_depth = maxf(target, (0.12f - gap));
-            float acc = ((140.0f * ((press_depth - p.pd))) - (8.0f * p.pv));
-            p.pv += (acc * sdt);
-            p.pd += (p.pv * sdt);
-            if ((p.pd < 0.0f))
-            {
-                p.pd = 0.0f;
-                if ((p.pv < 0.0f))
-                {
-                    p.pv = 0.0f;
-                }
-            }
-            p.p_ro = ro;
-            p.p_thr = thr;
-            float resist_curve = pow(size_resistance, 1.35f);
-            if ((size_resistance > 0.05f))
-            {
-                float allowed_inward = lerpf(s.cur_max, (s.cur_max * 0.10f), resist_curve);
-                float cur_in = s.motor.velocity.Dot(dir);
-                if ((cur_in > allowed_inward))
-                {
-                    s.motor.velocity -= (dir * ((cur_in - allowed_inward)));
-                }
-                float resist_standoff = (((vis_r * lerpf(0.25f, 0.85f, resist_curve)) * ((1.0f - (p.engulf_front * 0.80f)))) + ro);
-                if ((d < resist_standoff))
-                {
-                    float push_out = minf((resist_standoff - d), 0.06f);
-                    s.motor.apply_slime_separation((-dir * push_out), -dir);
-                }
-            }
-            float advance_rate = lerpf(3.2f, 0.25f, pow(size_resistance, 1.15f));
-            p.engulf_front = minf(1.0f, (p.engulf_front + (advance_rate * dt)));
-            if ((p.engulf_front >= 0.95f))
-            {
+            float resistance = Mathf.SmoothStep(.25f, 1f, ratio);
+            float seconds = Mathf.Lerp(.095f, .86f, resistance);
+            float strength = 1f + .55f * Mathf.Clamp(approach / 5f, 0f, 1f);
+            p.pd = Mathf.Max(0f, penetration);
+            p.engulf_front = Mathf.Min(1f, p.engulf_front + dt * strength / seconds);
+            s.press_amt = Mathf.Max(s.press_amt, (.18f + resistance * .6f) * (1f - p.engulf_front));
+            s.motor.CushionContact(direction, resistance * .68f, dt);
+            if (p.engulf_front >= .999f || (ratio < .55f && covered) || (land && ratio <= .84f))
                 _begin_eating(p, s);
-            }
+            else
+                s.pressing_props.Add(p);
         }
-        List<SlimeProps.PropData> pressing_list = new List<SlimeProps.PropData>();
-        foreach (SlimeProps.PropData p in nearby)
-        {
-            if (((p.last_presser == s) && (p.engulf_front > 0.01f)))
-            {
-                pressing_list.Add(p);
-            }
-        }
-        s.pressing_props = ToGArray(pressing_list);
     }
 
     public GDict measure_passage_pair(Slime s, SlimeProps.PropData a, SlimeProps.PropData b)
@@ -1884,7 +1668,6 @@ public partial class SlimeProps : Node3D
     public void _register_motor_contacts(Slime s, float dt)
     {
         List<GodotObject> bodies = s.motor.contact_bodies;
-        List<Vector3> normals = s.motor.contact_normals;
         if ((bodies.Count == 0))
         {
             return;
@@ -1897,7 +1680,7 @@ public partial class SlimeProps : Node3D
             {
                 continue;
             }
-            Vector3 n = ((i < normals.Count) ? normals[i] : Vector3.Zero);
+            Vector3 n = s.motor.contact_normal_for_body(i);
             p.touch = s.time;
             p.touch_slime = s;
             p.cnx = n.X;
@@ -1914,12 +1697,12 @@ public partial class SlimeProps : Node3D
         }
         SlimeProps.PropData p0 = _prop_of_body(bodies[0]);
         float vin = s.motor.impact_speed;
-        if (((((p0 != null) && (vin > 0.6f)) && (s.model.squeeze > 0.85f)) && ((s.time - p0.hit_cd) > 0.3f)))
+        if (((((p0 != null) && (vin > 0.6f)) && (s.squeeze_k > 0.85f)) && ((s.time - p0.hit_cd) > 0.3f)))
         {
             p0.hit_cd = s.time;
-            Vector3 n0 = normals[0];
+            Vector3 n0 = s.motor.contact_normal_for_body(0);
             float sev = minf(1.0f, pow((vin / 8.5f), 0.9f));
-            s.splat_v += ((sev * 28.0f) * ((1.0f + (0.5f * s.sharp_amt))));
+            s.splat_v = minf(7f, s.splat_v + sev * (4f + 1.2f * s.sharp_amt));
             s.trigger_poke((new Vector3(-n0.X, -0.15f, -n0.Z).Normalized() * 1.6f), new Vector3(((n0.X * 1.6f) * sev), (0.18f * sev), ((n0.Z * 1.6f) * sev)));
         }
     }
@@ -1954,26 +1737,8 @@ public partial class SlimeProps : Node3D
 
     public void _update_slime_splat(Slime s, float dt)
     {
-        float sdt = minf(dt, (1.0f / 30.0f));
-        float since = (s.time - s.touch_time);
-        bool is_pushing = (s.motor.velocity.LengthSquared() > 0.1f);
-        float tgt = ((since < 0.15f) ? 0.20f : (((((since < 0.4f) && is_pushing)) ? 0.12f : 0.0f)));
-        float ks = ((s.splat_v > 0.0f) ? 120.0f : 40.0f);
-        s.splat_v += ((((ks * ((tgt - s.splat_x))) - ((2.0f * sqrt(ks)) * s.splat_v))) * sdt);
-        s.splat_x = clampf((s.splat_x + (s.splat_v * sdt)), 0.0f, 1.1f);
-        if (((s.splat_x == 0.0f) && (s.splat_v < 0.0f)))
-        {
-            s.splat_v = 0.0f;
-        }
-        float kp = ((s.splat_x > s.spread_x) ? 70.0f : 22.0f);
-        s.spread_v += ((((kp * ((s.splat_x - s.spread_x))) - ((2.0f * sqrt(kp)) * s.spread_v))) * sdt);
-        s.spread_x = maxf(0.0f, (s.spread_x + (s.spread_v * sdt)));
-        if (((s.spread_x == 0.0f) && (s.spread_v < 0.0f)))
-        {
-            s.spread_v = 0.0f;
-        }
-        s.set_shader_param(SN_SPLAT, (s.splat_x * ((1.0f - (0.7f * s.sharp_amt)))));
-        s.set_shader_param(SN_SPREAD, (s.spread_x * ((1.0f - (0.5f * s.sharp_amt)))));
+        // Slime.StepGel owns the oscillator. Here we send only the spatial
+        // metadata for the new contact, never a second integration step.
         s.set_shader_param(SN_WALL, s.contact_r);
         s.set_shader_param(SN_SPLAT_DIR, s.impact_dir);
     }
@@ -1987,12 +1752,13 @@ public partial class SlimeProps : Node3D
             p.t += dt;
             p.pd = maxf(0.0f, (p.pd * exp((-10.0f * dt))));
             p.pv = maxf(0.0f, (p.pv * exp((-10.0f * dt))));
-            float k = minf((p.t / tuning.eat_time), 1.0f);
+            float k = minf(p.t / p.intake_time, 1f);
             float e = ((k * k) * ((3.0f - (2.0f * k))));
-            float dis = maxf(0.0f, (1.0f - (maxf(0.0f, (p.t - tuning.eat_time)) / tuning.eat_linger)));
+            float dis = 1f - Mathf.SmoothStep(p.intake_time, p.digest_time, p.t);
             if (mesh_ok)
             {
-                p.mesh.Scale = p.base_scale;
+                // Even plain material meshes shrink instead of popping out of existence.
+                p.mesh.Scale = p.base_scale * Mathf.Max(.012f, (1f - .24f * e) * dis);
                 if (((p.material != null) && is_instance_valid(p.material)))
                 {
                     p.material.SetShaderParameter(SN_DISSOLVE, (1.0f - dis));
@@ -2002,7 +1768,7 @@ public partial class SlimeProps : Node3D
             Slime s = (((p.eater != null) && is_instance_valid(p.eater)) ? p.eater : player_slime);
             if (((s != null) && is_instance_valid(s)))
             {
-                float total_digest_time = (tuning.eat_time + tuning.eat_linger);
+                float total_digest_time = p.digest_time;
                 float progress = clampf((p.t / total_digest_time), 0.0f, 1.0f);
                 float e_mass = ((progress * progress) * ((3.0f - (2.0f * progress))));
                 float target_absorbed = (p.total_mass * e_mass);
@@ -2012,12 +1778,15 @@ public partial class SlimeProps : Node3D
                     p.absorbed_mass = target_absorbed;
                     s.add_volume(delta_m);
                 }
-                if ((p.t < tuning.eat_time))
+                if (p.t < p.intake_time)
                 {
                     if (mesh_ok)
                     {
-                        Vector3 target_in_belly = (s.model.center() + (p.off * ((s.model.scale * 0.70f))));
-                        p.mesh.GlobalPosition = p.start.Lerp(target_in_belly, e);
+                        Vector3 center = s.model.center();
+                        Vector3 target = p.off * (s.model.scale * .58f);
+                        // Stay in the moving slime's frame throughout the gulp.
+                        Vector3 lift = Vector3.Up * (.16f * s.model.full_height * Mathf.Sin(k * Mathf.Pi));
+                        p.mesh.GlobalPosition = center + p.intake_offset.Lerp(target, e) + lift;
                     }
                     p.vel = Vector3.Zero;
                 }
@@ -2091,7 +1860,7 @@ public partial class SlimeProps : Node3D
                     p.vel -= ((n * vn) * 1.4f);
                 }
             }
-            float floor_limit = maxf(tuning.floor_y, s.model.foot.Y);
+            float floor_limit = s.model.foot.Y;
             float belly_he_y = minf(he.Y, (s.model.full_height * 0.32f));
             if ((m.GlobalPosition.Y < (floor_limit + belly_he_y)))
             {

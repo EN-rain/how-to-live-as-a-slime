@@ -28,6 +28,7 @@ public partial class VillageNavGraph : RefCounted
     public void build(Node village_root)
     {
         astar.Clear();
+        BuildMarketLanes(village_root);
         _next_id = 1;
         _gate_out_ids.Clear();
         _gate_in_ids.Clear();
@@ -193,6 +194,12 @@ public partial class VillageNavGraph : RefCounted
                 return new Vector2[] { to_xz };
             }
         }
+        if (InMarket(from_xz) && InMarket(to_xz))
+        {
+            var local = new List<Vector2>(5);
+            AcrossMarket(local, from_xz, to_xz);
+            return local.ToArray();
+        }
         long id_a = astar.GetClosestPoint(from_xz);
         long id_b = astar.GetClosestPoint(to_xz);
         if (((id_a == -1) || (id_b == -1)))
@@ -204,8 +211,16 @@ public partial class VillageNavGraph : RefCounted
         {
             return new Vector2[] { to_xz };
         }
-        pts = AppendArray(pts, to_xz);
-        return pts;
+        if (_lanes == null) return AppendArray(pts, to_xz);
+        var walk = new List<Vector2>(pts.Length + 3);
+        var last = from_xz;
+        foreach (Vector2 point in pts)
+        {
+            AcrossMarket(walk, last, point);
+            last = walk[^1];
+        }
+        AcrossMarket(walk, last, to_xz);
+        return walk.ToArray();
     }
 
     public Vector2 get_nearest_shelter(Vector2 from_xz)

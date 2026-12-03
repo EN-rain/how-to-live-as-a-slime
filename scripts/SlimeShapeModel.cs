@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Threading.Tasks;
 using Godot;
 using GDict = Godot.Collections.Dictionary;
 using GArray = Godot.Collections.Array;
@@ -59,9 +57,9 @@ public partial class SlimeShapeModel : RefCounted
 
     public void _build_rest_profile()
     {
-        _unit_points = Array.Empty<Vector3>();
-        var radii = new List<float>();
-        var heights = new List<float>();
+        _unit_points = new Vector3[PROFILE_RINGS * PROFILE_SEGMENTS];
+        var radii = new float[PROFILE_RINGS];
+        var heights = new float[PROFILE_RINGS];
         float R = tuning.reference_radius;
         float k = (0.86f - (tuning.melt * 0.22f));
         float ground = (-R * k);
@@ -82,20 +80,21 @@ public partial class SlimeShapeModel : RefCounted
                 ys = (ground + (0.9f * ((((2.0f * tb) * tb) - ((tb * tb) * tb)))));
             }
             float fh = (ys - ground);
-            radii.Add(r);
-            heights.Add(fh);
+            radii[i] = r;
+            heights[i] = fh;
+            if (r > rest_max_radius) _bellyFraction = fh / rest_full_height;
             rest_max_radius = maxf(rest_max_radius, r);
             for (int s = 0; s < PROFILE_SEGMENTS; s++)
             {
                 float a = ((TAU * (float)(s)) / (float)(PROFILE_SEGMENTS));
-                _unit_points = AppendArray(_unit_points, new Vector3((cos(a) * r), fh, (sin(a) * r)));
+                _unit_points[i * PROFILE_SEGMENTS + s] = new Vector3((cos(a) * r), fh, (sin(a) * r));
             }
         }
-        _rest_radius_table = Array.Empty<float>();
+        _rest_radius_table = new float[RADIUS_SAMPLES];
         for (int i = 0; i < RADIUS_SAMPLES; i++)
         {
             float h = ((rest_full_height * (float)(i)) / (float)((RADIUS_SAMPLES - 1)));
-            _rest_radius_table = AppendArray(_rest_radius_table, _interp_radius(heights.ToArray(), radii.ToArray(), h));
+            _rest_radius_table[i] = _interp_radius(heights, radii, h);
         }
     }
 
@@ -245,8 +244,7 @@ public partial class SlimeShapeModel : RefCounted
     public Vector3[] _bake_dims(Vector3 dims, Vector3 _axis)
     {
         int n = _unit_points.Length;
-        var pts = new List<Vector3>();
-        ResizeList(pts, n);
+        var pts = new Vector3[n];
         float rx = dims.X;
         float ry = dims.Z;
         for (int i = 0; i < n; i++)
@@ -254,7 +252,7 @@ public partial class SlimeShapeModel : RefCounted
             Vector3 p = _unit_points[i];
             pts[i] = new Vector3((p.X * rx), (p.Y * ry), (p.Z * rx));
         }
-        return pts.ToArray();
+        return pts;
     }
 
     public Vector3[] cached_points(float p_scale, float p_liquid, float p_height_ratio, float p_squeeze, Vector3 p_axis)
@@ -283,12 +281,13 @@ public partial class SlimeShapeModel : RefCounted
         }
         if ((e[field].VariantType == Variant.Type.Nil))
         {
-            List<Vector3> pts = VVec3List(e["points"]);
+            // AsVector3Array returns a managed copy; erosion cannot alter the raw hull.
+            Vector3[] pts = e["points"].AsVector3Array();
             if ((margin > 0.0f))
             {
-                pts = new List<Vector3>(erode_points(new List<Vector3>(pts).ToArray(), margin));
+                erode_points(pts, margin);
             }
-            e[field] = _shape_from(pts.ToArray());
+            e[field] = _shape_from(pts);
         }
         return VObj<ConvexPolygonShape3D>(e[field]);
     }
@@ -326,14 +325,13 @@ public partial class SlimeShapeModel : RefCounted
         float sa = (p_scale * sq);
         float sv = (p_scale * sq);
         int n = _unit_points.Length;
-        var pts = new List<Vector3>();
-        ResizeList(pts, n);
+        var pts = new Vector3[n];
         for (int i = 0; i < n; i++)
         {
             Vector3 p = _unit_points[i];
             pts[i] = new Vector3((p.X * sa), (p.Y * sv), (p.Z * sa));
         }
-        return pts.ToArray();
+        return pts;
     }
 
     public void set_foot(Vector3 world_foot)
@@ -345,6 +343,22 @@ public partial class SlimeShapeModel : RefCounted
     {
         return new Transform3D(Basis.Identity, foot);
     }
+
+    // Interactions use the soft silhouette, not the motor's small hard core.
+    // Pick the widest shared slice of the sampled rest profile. A frog below the
+    // belly or a shelf just touching the crown must not inherit its full width.
+    public float contact_radius(float bottom, float top, out float contactY)
+    {
+        float h = full_height;
+        float lo = Mathf.Max(foot.Y, bottom);
+        float hi = Mathf.Min(foot.Y + h, top);
+        contactY = 0f;
+        if (hi <= lo || h <= .0001f) return 0f;
+        contactY = Mathf.Clamp(foot.Y + _bellyFraction * h, lo, hi);
+        return rest_radius_at((contactY - foot.Y) / h * rest_full_height) * scale * spread;
+    }
+
+    private float _bellyFraction = .34f;
 
     public float horizontal_support(Vector3 _dir)
     {

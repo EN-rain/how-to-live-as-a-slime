@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Godot;
 
 namespace HowToLiveAsASlime;
@@ -15,6 +16,7 @@ public static class StaticBatchUtility
         public float VisEnd;
         public GeometryInstance3D.VisibilityRangeFadeModeEnum FadeMode;
         public SurfaceTool St;
+        public Vector2I Cell;
     }
 
     private sealed class ParticleCell
@@ -24,7 +26,11 @@ public static class StaticBatchUtility
         public readonly List<GpuParticles3D> Emitters = new();
     }
 
-    public static void MergeStaticMeshes(Node3D root, Func<Node, bool> shouldSkip = null)
+    public static void MergeStaticMeshes(Node3D root, Func<Node, bool> shouldSkip = null) =>
+        MergeStaticMeshesPhased(root, shouldSkip, null).GetAwaiter().GetResult();
+
+    internal static async Task MergeStaticMeshesPhased(Node3D root, Func<Node, bool> shouldSkip, DesktopWorldBoot boot,
+        float casterCellSize = 0f)
     {
         if (root == null || !GodotObject.IsInstanceValid(root))
         {
@@ -37,6 +43,7 @@ public static class StaticBatchUtility
 
         while (stack.Count > 0)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             var (cur, curXf, isRoot) = stack.Pop();
             if (cur == null || !GodotObject.IsInstanceValid(cur))
             {
@@ -75,6 +82,7 @@ public static class StaticBatchUtility
 
             foreach (Node ch in cur.GetChildren())
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 Transform3D nextXf = (ch is Node3D c3d) ? (curXf * c3d.Transform) : curXf;
                 stack.Push((ch, nextXf, false));
             }
@@ -90,14 +98,25 @@ public static class StaticBatchUtility
 
         foreach (var (mi, relXf) in entries)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Mesh mesh = mi.Mesh;
             bool isArr = mesh is ArrayMesh;
             ArrayMesh arr = mesh as ArrayMesh;
+            // Keep large territories from submitting every distant ruin, tree and
+            // prop to a close directional map. Only change the merge key, never
+            // split a triangle or remove an object from any light or camera.
+            Vector2I cell = default;
+            if (casterCellSize > 0f && mi.CastShadow != GeometryInstance3D.ShadowCastingSetting.Off)
+            {
+                var center = relXf * mesh.GetAabb().GetCenter();
+                cell = new Vector2I(Mathf.FloorToInt(center.X / casterCellSize), Mathf.FloorToInt(center.Z / casterCellSize));
+            }
             bool allTriangles = true;
             int surfCount = mesh.GetSurfaceCount();
 
             for (int si = 0; si < surfCount; si++)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 if (isArr && arr.SurfaceGetPrimitiveType(si) != Mesh.PrimitiveType.Triangles)
                 {
                     allTriangles = false;
@@ -109,7 +128,7 @@ public static class StaticBatchUtility
                 int fmt = isArr ? (int)arr.SurfaceGetFormat(si) : -1;
                 int visB = Mathf.RoundToInt(mi.VisibilityRangeBegin * 10.0f);
                 int visE = Mathf.RoundToInt(mi.VisibilityRangeEnd * 10.0f);
-                string key = $"{matId}|{(int)mi.CastShadow}|{mi.Layers}|{visB}|{visE}|{(int)mi.VisibilityRangeFadeMode}|{(isArr ? 1 : 0)}|{fmt}";
+                string key = $"{cell.X}|{cell.Y}|{matId}|{(int)mi.CastShadow}|{mi.Layers}|{visB}|{visE}|{(int)mi.VisibilityRangeFadeMode}|{(isArr ? 1 : 0)}|{fmt}";
 
                 if (!buckets.TryGetValue(key, out SurfaceBucket bucket))
                 {
@@ -118,6 +137,7 @@ public static class StaticBatchUtility
                     bucket = new SurfaceBucket
                     {
                         Mat = mat,
+                        Cell = cell,
                         Shadow = mi.CastShadow,
                         Layers = mi.Layers,
                         VisBegin = mi.VisibilityRangeBegin,
@@ -145,9 +165,10 @@ public static class StaticBatchUtility
         var groupMap = new Dictionary<string, List<SurfaceBucket>>();
         foreach (SurfaceBucket b in buckets.Values)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             int visB = Mathf.RoundToInt(b.VisBegin * 10.0f);
             int visE = Mathf.RoundToInt(b.VisEnd * 10.0f);
-            string gk = $"{(int)b.Shadow}|{b.Layers}|{visB}|{visE}|{(int)b.FadeMode}";
+            string gk = $"{b.Cell.X}|{b.Cell.Y}|{(int)b.Shadow}|{b.Layers}|{visB}|{visE}|{(int)b.FadeMode}";
             if (!groupMap.TryGetValue(gk, out List<SurfaceBucket> list))
             {
                 list = new List<SurfaceBucket>();
@@ -162,15 +183,18 @@ public static class StaticBatchUtility
         int idx = 0;
         foreach (List<SurfaceBucket> parts in groupMap.Values)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             var outMesh = new ArrayMesh();
             var mats = new List<Material>(parts.Count);
             foreach (SurfaceBucket p in parts)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 outMesh = p.St.Commit(outMesh);
                 mats.Add(p.Mat);
             }
             for (int si = 0; si < mats.Count && si < outMesh.GetSurfaceCount(); si++)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 if (mats[si] != null)
                 {
                     outMesh.SurfaceSetMaterial(si, mats[si]);
@@ -192,6 +216,7 @@ public static class StaticBatchUtility
 
         for (int i = mergedInstances.Count - 1; i >= 0; i--)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             MeshInstance3D mi = mergedInstances[i];
             if (!GodotObject.IsInstanceValid(mi))
             {
@@ -207,7 +232,10 @@ public static class StaticBatchUtility
         }
     }
 
-    public static void MergeStaticColliders(Node3D root, uint targetLayer, Func<Node, bool> shouldSkip = null)
+    public static void MergeStaticColliders(Node3D root, uint targetLayer, Func<Node, bool> shouldSkip = null) =>
+        MergeStaticCollidersPhased(root, targetLayer, shouldSkip, null).GetAwaiter().GetResult();
+
+    internal static async Task MergeStaticCollidersPhased(Node3D root, uint targetLayer, Func<Node, bool> shouldSkip, DesktopWorldBoot boot)
     {
         if (root == null || !GodotObject.IsInstanceValid(root))
         {
@@ -220,6 +248,7 @@ public static class StaticBatchUtility
 
         while (stack.Count > 0)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             var (cur, curXf, isRoot) = stack.Pop();
             if (cur == null || !GodotObject.IsInstanceValid(cur))
             {
@@ -244,6 +273,7 @@ public static class StaticBatchUtility
 
             foreach (Node ch in cur.GetChildren())
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 Transform3D nextXf = (ch is Node3D c3d) ? (curXf * c3d.Transform) : curXf;
                 stack.Push((ch, nextXf, false));
             }
@@ -264,9 +294,11 @@ public static class StaticBatchUtility
 
         foreach (var (sb, bodyRelXf) in bodies)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             var shapes = new List<CollisionShape3D>();
             foreach (Node ch in sb.GetChildren())
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 if (ch is CollisionShape3D cs && !cs.Disabled && cs.Shape != null)
                 {
                     shapes.Add(cs);
@@ -274,6 +306,7 @@ public static class StaticBatchUtility
             }
             foreach (CollisionShape3D cs in shapes)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 Transform3D finalXf = bodyRelXf * cs.Transform;
                 sb.RemoveChild(cs);
                 cs.Transform = finalXf;

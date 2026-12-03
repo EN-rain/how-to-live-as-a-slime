@@ -255,7 +255,10 @@ public partial class WildlifeHabitatMap : RefCounted
         return 0.0f;
     }
 
-    public List<GDict> select_habitat_peaks(GArray zones, string channel, float grid_step, float min_weight, float min_spacing, int max_peaks, List<Vector2> occupied_peaks)
+    public List<GDict> select_habitat_peaks(GArray zones, string channel, float grid_step, float min_weight, float min_spacing, int max_peaks, List<Vector2> occupied_peaks) =>
+        SelectHabitatPeaks(zones, channel, grid_step, min_weight, min_spacing, max_peaks, occupied_peaks, null).GetAwaiter().GetResult();
+
+    private async Task<List<GDict>> SelectHabitatPeaks(GArray zones, string channel, float grid_step, float min_weight, float min_spacing, int max_peaks, List<Vector2> occupied_peaks, DesktopWorldBoot boot)
     {
         List<GDict> candidates = new List<GDict>();
         foreach (Variant z_def in zones)
@@ -266,6 +269,7 @@ public partial class WildlifeHabitatMap : RefCounted
             int steps = (int)(ceil((radius / grid_step)));
             for (int gx = -steps; gx < (steps + 1); gx++)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 for (int gz = -steps; gz < (steps + 1); gz++)
                 {
                     Vector2 off = new Vector2(((float)(gx) * grid_step), ((float)(gz) * grid_step));
@@ -322,7 +326,9 @@ public partial class WildlifeHabitatMap : RefCounted
         return chosen;
     }
 
-    public List<GDict> generate_wildlife_spawns()
+    public List<GDict> generate_wildlife_spawns() => GenerateWildlifeSpawns(null).GetAwaiter().GetResult();
+
+    internal async Task<List<GDict>> GenerateWildlifeSpawns(DesktopWorldBoot boot)
     {
         List<GDict> spawns = new List<GDict>();
         List<Vector2> occupied = new List<Vector2>();
@@ -351,8 +357,8 @@ public partial class WildlifeHabitatMap : RefCounted
                 spawns.Add(entry);
             }
         }
-        List<GDict> bunny_peaks = select_habitat_peaks(central_zones, "meadow_glade", 12.0f, 0.38f, 36.0f, 5, occupied);
-        bunny_peaks.AddRange(select_habitat_peaks(new GArray { new GArray { new Vector2(590.0f, 2040.0f), 170.0f }, new GArray { new Vector2(140.0f, 440.0f), 90.0f } }, "meadow_glade", 18.0f, 0.35f, 65.0f, 2, occupied));
+        List<GDict> bunny_peaks = await SelectHabitatPeaks(central_zones, "meadow_glade", 12.0f, 0.38f, 36.0f, 5, occupied, boot);
+        bunny_peaks.AddRange(await SelectHabitatPeaks(new GArray { new GArray { new Vector2(590.0f, 2040.0f), 170.0f }, new GArray { new Vector2(140.0f, 440.0f), 90.0f } }, "meadow_glade", 18.0f, 0.35f, 65.0f, 2, occupied, boot));
         for (int bi = 0; bi < bunny_peaks.Count; bi++)
         {
             Vector2 pk = VVec2(bunny_peaks[bi]["xz"]);
@@ -363,8 +369,8 @@ public partial class WildlifeHabitatMap : RefCounted
             }
             add_cluster(pk, group, 3.8f, 28.0f, false, false);
         }
-        List<GDict> sq_peaks = select_habitat_peaks(central_zones, "dense_canopy", 12.0f, 0.32f, 34.0f, 5, occupied);
-        sq_peaks.AddRange(select_habitat_peaks(broad_forest_zones, "dense_canopy", 20.0f, 0.38f, 78.0f, 4, occupied));
+        List<GDict> sq_peaks = await SelectHabitatPeaks(central_zones, "dense_canopy", 12.0f, 0.32f, 34.0f, 5, occupied, boot);
+        sq_peaks.AddRange(await SelectHabitatPeaks(broad_forest_zones, "dense_canopy", 20.0f, 0.38f, 78.0f, 4, occupied, boot));
         for (int si = 0; si < sq_peaks.Count; si++)
         {
             Vector2 pk = VVec2(sq_peaks[si]["xz"]);
@@ -375,31 +381,31 @@ public partial class WildlifeHabitatMap : RefCounted
             }
             add_cluster(pk, group, 3.4f, 24.0f, false, false);
         }
-        List<GDict> birb_peaks = select_habitat_peaks(central_zones, "forest_ecotone", 14.0f, 0.34f, 42.0f, 4, occupied);
+        List<GDict> birb_peaks = await SelectHabitatPeaks(central_zones, "forest_ecotone", 14.0f, 0.34f, 42.0f, 4, occupied, boot);
         foreach (GDict bk in birb_peaks)
         {
             Vector2 pk = VVec2(bk["xz"]);
             add_cluster(pk, new GArray { new GDict { { "name", "Meadow Birb" }, { "glb", "res://assets/animals/Birb.glb" }, { "target_height", 0.48f }, { "walk_spd", 2.2f }, { "run_spd", 6.2f }, { "hp", 18.0f }, { "rad", 0.32f }, { "hp_h", 0.95f }, { "gait", "hop" } }, new GDict { { "name", "Songbird" }, { "glb", "res://assets/animals/Birb.glb" }, { "target_height", 0.44f }, { "walk_spd", 2.3f }, { "run_spd", 6.4f }, { "hp", 16.0f }, { "rad", 0.30f }, { "hp_h", 0.90f }, { "gait", "hop" } } }, 3.2f, 26.0f, false, false);
         }
-        List<GDict> frog_peaks = select_habitat_peaks(wetland_zones, "wetland_shore", 12.0f, 0.18f, 28.0f, 4, occupied);
+        List<GDict> frog_peaks = await SelectHabitatPeaks(wetland_zones, "wetland_shore", 12.0f, 0.18f, 28.0f, 4, occupied, boot);
         foreach (GDict fk in frog_peaks)
         {
             Vector2 pk = VVec2(fk["xz"]);
             add_cluster(pk, new GArray { new GDict { { "name", "Marsh Frog" }, { "glb", "res://assets/animals/Frog.glb" }, { "target_height", 0.44f }, { "walk_spd", 1.8f }, { "run_spd", 5.2f }, { "hp", 18.0f }, { "rad", 0.32f }, { "hp_h", 0.85f }, { "gait", "hop" } }, new GDict { { "name", "Pond Frog" }, { "glb", "res://assets/animals/Frog.glb" }, { "target_height", 0.38f }, { "walk_spd", 1.9f }, { "run_spd", 5.4f }, { "hp", 16.0f }, { "rad", 0.28f }, { "hp_h", 0.80f }, { "gait", "hop" } } }, 3.0f, 20.0f, false, true);
         }
-        List<GDict> duck_peaks = select_habitat_peaks(wetland_zones, "wetland_shore", 12.0f, 0.16f, 32.0f, 4, occupied);
+        List<GDict> duck_peaks = await SelectHabitatPeaks(wetland_zones, "wetland_shore", 12.0f, 0.16f, 32.0f, 4, occupied, boot);
         foreach (GDict dk in duck_peaks)
         {
             Vector2 pk = VVec2(dk["xz"]);
             add_cluster(pk, new GArray { new GDict { { "name", "Cove Duck" }, { "glb", "res://assets/animals/Duck.glb" }, { "target_height", 0.56f }, { "walk_spd", 1.9f }, { "run_spd", 5.0f }, { "hp", 24.0f }, { "rad", 0.38f }, { "hp_h", 1.00f }, { "gait", "waddle" } }, new GDict { { "name", "Pond Duck" }, { "glb", "res://assets/animals/Duck.glb" }, { "target_height", 0.52f }, { "walk_spd", 2.0f }, { "run_spd", 5.2f }, { "hp", 22.0f }, { "rad", 0.35f }, { "hp_h", 0.96f }, { "gait", "waddle" } } }, 3.2f, 24.0f, false, true);
         }
-        List<GDict> turtle_peaks = select_habitat_peaks(wetland_zones, "wetland_shore", 14.0f, 0.14f, 38.0f, 3, occupied);
+        List<GDict> turtle_peaks = await SelectHabitatPeaks(wetland_zones, "wetland_shore", 14.0f, 0.14f, 38.0f, 3, occupied, boot);
         foreach (GDict tk in turtle_peaks)
         {
             Vector2 pk = VVec2(tk["xz"]);
             add_cluster(pk, new GArray { new GDict { { "name", "Shore Turtle" }, { "glb", "res://assets/animals/Turtle.glb" }, { "target_height", 0.44f }, { "walk_spd", 1.05f }, { "run_spd", 2.1f }, { "hp", 40.0f }, { "rad", 0.42f }, { "hp_h", 0.90f }, { "gait", "waddle" } } }, 2.5f, 18.0f, false, true);
         }
-        List<GDict> chick_peaks = select_habitat_peaks(village_zones, "village_yard", 14.0f, 0.35f, 34.0f, 3, occupied);
+        List<GDict> chick_peaks = await SelectHabitatPeaks(village_zones, "village_yard", 14.0f, 0.35f, 34.0f, 3, occupied, boot);
         for (int ci = 0; ci < chick_peaks.Count; ci++)
         {
             Vector2 pk = VVec2(chick_peaks[ci]["xz"]);
@@ -412,20 +418,20 @@ public partial class WildlifeHabitatMap : RefCounted
                 add_cluster(pk, new GArray { new GDict { { "name", "Town Pigeon" }, { "glb", "res://assets/animals/Pigeon.glb" }, { "target_height", 0.48f }, { "walk_spd", 2.1f }, { "run_spd", 5.6f }, { "hp", 18.0f }, { "rad", 0.30f }, { "hp_h", 0.90f }, { "gait", "hop" } }, new GDict { { "name", "Square Pigeon" }, { "glb", "res://assets/animals/Pigeon.glb" }, { "target_height", 0.46f }, { "walk_spd", 2.1f }, { "run_spd", 5.6f }, { "hp", 18.0f }, { "rad", 0.30f }, { "hp_h", 0.90f }, { "gait", "hop" } } }, 2.8f, 22.0f, true, false);
             }
         }
-        List<GDict> deer_peaks = select_habitat_peaks(central_zones, "forest_ecotone", 16.0f, 0.30f, 58.0f, 3, occupied);
-        deer_peaks.AddRange(select_habitat_peaks(broad_forest_zones, "forest_ecotone", 24.0f, 0.30f, 125.0f, 5, occupied));
+        List<GDict> deer_peaks = await SelectHabitatPeaks(central_zones, "forest_ecotone", 16.0f, 0.30f, 58.0f, 3, occupied, boot);
+        deer_peaks.AddRange(await SelectHabitatPeaks(broad_forest_zones, "forest_ecotone", 24.0f, 0.30f, 125.0f, 5, occupied, boot));
         foreach (GDict dp in deer_peaks)
         {
             Vector2 pk = VVec2(dp["xz"]);
             add_cluster(pk, new GArray { new GDict { { "name", "Forest Stag" }, { "glb", "res://assets/animals/Stag.glb" }, { "scale", 0.68f }, { "walk_spd", 2.6f }, { "run_spd", 7.6f }, { "hp", 65.0f }, { "rad", 0.95f }, { "hp_h", 3.20f } }, new GDict { { "name", "Woodland Doe" }, { "glb", "res://assets/animals/Deer.glb" }, { "scale", 0.65f }, { "walk_spd", 2.6f }, { "run_spd", 7.6f }, { "hp", 55.0f }, { "rad", 0.88f }, { "hp_h", 2.70f } }, new GDict { { "name", "Spotted Fawn" }, { "glb", "res://assets/animals/Deer.glb" }, { "scale", 0.54f }, { "walk_spd", 2.7f }, { "run_spd", 7.8f }, { "hp", 42.0f }, { "rad", 0.78f }, { "hp_h", 2.25f } } }, 5.5f, 46.0f, false, false);
         }
-        List<GDict> fox_peaks = select_habitat_peaks(broad_forest_zones, "forest_ecotone", 22.0f, 0.28f, 105.0f, 6, occupied);
+        List<GDict> fox_peaks = await SelectHabitatPeaks(broad_forest_zones, "forest_ecotone", 22.0f, 0.28f, 105.0f, 6, occupied, boot);
         foreach (GDict fp in fox_peaks)
         {
             Vector2 pk = VVec2(fp["xz"]);
             add_cluster(pk, new GArray { new GDict { { "name", "Red Fox" }, { "glb", "res://assets/animals/Fox.glb" }, { "scale", 0.48f }, { "walk_spd", 2.8f }, { "run_spd", 8.0f }, { "hp", 45.0f }, { "rad", 0.72f }, { "hp_h", 1.55f } } }, 3.0f, 44.0f, false, false);
         }
-        List<GDict> horse_peaks = select_habitat_peaks(broad_forest_zones, "meadow_glade", 24.0f, 0.42f, 165.0f, 3, occupied);
+        List<GDict> horse_peaks = await SelectHabitatPeaks(broad_forest_zones, "meadow_glade", 24.0f, 0.42f, 165.0f, 3, occupied, boot);
         foreach (GDict hp_d in horse_peaks)
         {
             Vector2 pk = VVec2(hp_d["xz"]);
