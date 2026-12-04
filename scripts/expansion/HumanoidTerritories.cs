@@ -64,17 +64,18 @@ internal static class HumanoidTerritories
         var counter = Prop(pocket,t,"HerbPannier",Fishing+"crate.glb",stop,.76f,y);
         Prop(pocket,t,"GreenGlass",Dungeon+"bottle_A_green.gltf.glb",stop+axis*.14f,.29f,y,.76f);
         Prop(pocket,t,"AmberGlass",Dungeon+"bottle_B_brown.gltf.glb",stop-axis*.19f,.23f,y,.76f);
-        Canopy(pocket,t,stop+side*.68f,axis,side,new Color("788956"),new Color("c4af77"));
+        var fuel = Safe(t, fire-axis*1.4f+side*1.05f,1);
+        WaystationScenery.Camp(pocket,t,stop,axis,side,fuel,trail);
         Prop(pocket,t,"PackCrates",Dungeon+"crates_stacked.gltf.glb",Safe(t,stop+axis*2.8f+side*2.25f,1),.95f,y+.16f);
-        Prop(pocket,t,"FirewoodBasket",Fishing+"crate.glb",Safe(t,fire-axis*1.4f+side*1.05f,1),.56f,y-.18f);
+        Prop(pocket,t,"FirewoodBasket",Fishing+"crate.glb",fuel,.56f,y-.18f);
         CampHearth(pocket,t,road+(side*3.6f)+(axis*2.6f),fire,y);
         Prop(pocket,t,"TrailBasket",Fishing+"crate-bottles.glb",trail,.68f,y);
         TerritoryPlacement.PutSign(pocket,t,trail+axis*.75f,road+axis*26,"HERBS",Sage);
         var sign=road+side*3.0f+axis*.65f;
         TerritoryPlacement.PutSign(pocket,t,sign,entry,"ALPINE",Sage);
-        TrimPocketGrass(t,lane,stop,5.8f,1.5f);
-        ex.Station(pocket,"HerbCounter",counter.Position,"Herb exchange",Sage);
-        ex.Station(pocket,"HerbBasket",TerritoryPlacement.Ground(t,trail),"Herbalist's basket",Sage);
+        t.AddFootpath(new[]{lane,stop},1.5f,stop,5.8f);
+        ex.Station(pocket,"HerbCounter",counter.Position,"Herb exchange",Sage,"HerbPannier");
+        ex.Station(pocket,"HerbBasket",TerritoryPlacement.Ground(t,trail),"Herbalist's basket",Sage,"TrailBasket");
         var herbalist = Find(w,"Foothill Herbalist");
         if (herbalist != null) {
             var loop = new List<Vector2>(herbalist.patrol_points);
@@ -119,12 +120,12 @@ internal static class HumanoidTerritories
         var crate = Prop(pocket,t,"TallyCrate",Fishing+"crate.glb",dock,.74f,y);
         Prop(pocket,t,"TallyWeights",Fishing+"crate-bottles.glb",dock,.25f,y,.74f);
         Prop(pocket,t,"CooperedBarrel",Fishing+"barrel.glb",dock+sideways*1.1f+sea*.4f,.84f,y+.3f);
-        Flag(pocket,t,dock-sideways*.35f-sea*.95f,y,new Color("477e89"),new Color("e3cf91"));
+        WaystationScenery.Pennant(pocket,t,dock-sideways*.35f-sea*.95f,-angle,true);
         TerritoryPlacement.PutSign(pocket,t,dock-sideways*2.50f+sea*1.20f,shoreLead,"HARBOR",Tide);
-        ex.Station(pocket,"WatchTally",crate.Position,"Watch tally",Tide);
+        ex.Station(pocket,"WatchTally",crate.Position,"Watch tally",Tide,"TallyCrate");
         var book = Prop(pocket,t,"CourierScripBox",Fishing+"chest.glb",ledger,.69f,y);
-        Flag(pocket,t,ledger+sideways*.65f+sea*.45f,y,new Color("477e89"),new Color("e3cf91"));
-        ex.Station(pocket,"DispatchBox",book.Position,"Market dispatch",Tide);
+        WaystationScenery.Pennant(pocket,t,ledger+sideways*.65f+sea*.45f,-sideways,false);
+        ex.Station(pocket,"DispatchBox",book.Position,"Market dispatch",Tide,"CourierScripBox");
         ex.CoveBearing = Compass(WorldLandmarks.shipwreck_cove_xz-dock);
         var courier = Find(w,"Coastal Courier");
         var gates=w.nav_graph.get_gate_approaches(); var stalls=w.nav_graph.get_stall_spots();
@@ -172,7 +173,7 @@ internal static class HumanoidTerritories
         var pocket=TerritoryPlacement.Pocket(root,t,"SkeletonCryptOutpost",den+back*1.1f,road+back*1.3f,13);
         Walk(pocket,"in",road+back*1.3f,entrance,den-back*2.0f,den+back*1.1f);
         Walk(pocket,"bypass",road-roadAxis*14f,road,road+roadAxis*14f);
-        TrimPocketGrass(t,road,den+back*.8f,8.3f,2.35f);
+        t.AddFootpath(new[]{road,den+back*.8f},2.35f,den+back*.8f,8.3f);
         TerritoryPlacement.PutSign(pocket,t,entrance+right*1.45f,road,"WARDENS",Bone);
         var stone=new Color("797062");
         TerritoryPlacement.PebbleRoute(pocket,t,new[]{road.Lerp(den,.15f),entrance,den-back*3f},stone,false);
@@ -190,7 +191,8 @@ internal static class HumanoidTerritories
         Prop(pocket,t,"RuinedJambRight",Dungeon+"pillar_decorated.gltf.glb",Panel(3.14f,2.27f),1.39f,y,-.07f);
         Prop(pocket,t,"TumbledBlocks",Dungeon+"rubble_half.gltf.glb",Panel(-2.92f,1.25f),.35f,y+.4f,-.025f);
         Prop(pocket,t,"SpurFlagstone",Dungeon+"floor_tile_small_broken_B.gltf.glb",Panel(.0f,-4.8f),.12f,y,-.05f,new(1.32f,.70f));
-        ex.Station(pocket,"CryptCache",ch.Position,"Warden's cache",Bone);
+        WaystationScenery.Archivolt(pocket,t,Panel(0,4.37f),right,back);
+        ex.Station(pocket,"CryptCache",ch.Position,"Warden's cache",Bone,"ForgottenCache");
         TerritoryPlacement.Discover(w,pocket,t,entrance,"Two wardens guard the amber. Opening their cache will wake them; the main road is safe.",Bone);
         for(int i=0;i<2;i++) {
             bool bow=i==1;
@@ -208,44 +210,6 @@ internal static class HumanoidTerritories
                 ["walk_spd"]=1.65f,["run_spd"]=3.3f,["pack"]="forecourt_spur",["patrol"]=new GArray{at,other},["yaw"]=y
             });
             if(actor!=null) actor.SetMeta("territory_guard","SkeletonCryptOutpost");
-        }
-    }
-
-    // Regional and recentered grass are instanced in separate 32 m chunks. Preserve every original tuft
-    // outside this one worn path. Update only intersecting chunks when constructed, not every frame.
-    private static void TrimPocketGrass(TerrainScene terrain,Vector2 start,Vector2 den,float apron,float pathWidth)
-    {
-        Vector2 lo=new(Mathf.Min(start.X,den.X)-11,Mathf.Min(start.Y,den.Y)-11);
-        Vector2 hi=new(Mathf.Max(start.X,den.X)+11,Mathf.Max(start.Y,den.Y)+11);
-        Vector2 travel=den-start;
-        float len2=travel.LengthSquared();
-        void Trim(Node n) {
-            if(n is not MultiMeshInstance3D chunk || chunk.Multimesh is not MultiMesh mm || mm.InstanceCount<=0) return;
-            var box=chunk.CustomAabb;
-            var first=chunk.Position+box.Position; var last=first+box.Size;
-            if(last.X<lo.X || first.X>hi.X || last.Z<lo.Y || first.Z>hi.Y) return;
-            // Bulk transfer the affected chunk once. Float-packed 3D transforms are three four-float rows.
-            var buffer=mm.Buffer;int stride=12+(mm.UseColors?4:0)+(mm.UseCustomData?4:0);
-            if(buffer==null || buffer.Length!=mm.InstanceCount*stride) return;
-            bool touched=false;
-            for(int k=0;k<buffer.Length;k+=stride) {
-                Vector2 p=new(chunk.Position.X+buffer[k+3],chunk.Position.Z+buffer[k+11]);
-                float u=Mathf.Clamp((p-start).Dot(travel)/Mathf.Max(.001f,len2),0,1);
-                float trail=p.DistanceTo(start+travel*u)-pathWidth;
-                float rim=p.DistanceTo(den)-apron+.40f*Mathf.Sin(p.X*.95f+p.Y*.21f);
-                float edge=Mathf.Min(trail,rim);
-                if(edge>=2.0f)continue;
-                float h=Mathf.Lerp(.055f,1f,Mathf.SmoothStep(0,2,edge));
-                buffer[k+1]*=h;buffer[k+5]*=h;buffer[k+9]*=h;
-                touched=true;
-            }
-            if(touched)mm.Buffer=buffer;
-        }
-        foreach(var name in new[]{"Grass","GrassWispy"}) {
-            var holder=terrain.GetNodeOrNull<Node3D>(name);
-            if(holder==null)continue;
-            foreach(var c in holder.GetChildren())Trim(c);
-            holder.ChildEnteredTree+=Trim;
         }
     }
 
@@ -335,30 +299,5 @@ internal static class HumanoidTerritories
     }
 
     private static readonly StandardMaterial3D Timber = new(){AlbedoColor=new Color("66523a"),Roughness=.95f};
-    private static void Piece(Node3D node, Vector3 position, Vector3 size, Material mat, float pitch=0) =>
-        node.AddChild(new MeshInstance3D { Position=position, Rotation=new(pitch,0,0), Mesh=new BoxMesh{Size=size,Material=mat},
-            VisibilityRangeEnd=85,VisibilityRangeEndMargin=8 });
-    private static StandardMaterial3D Paint(Color c) => new(){AlbedoColor=c,Roughness=.95f};
-    private static void Canopy(Node3D node,TerrainScene t,Vector2 at,Vector2 axis,Vector2 side,Color a,Color b)
-    {
-        var rack=new Node3D{Name="HerbalistsCanvas",Position=TerritoryPlacement.Ground(t,at),Rotation=new(0,Yaw(side),0)};
-        node.AddChild(rack);
-        // Uprights are based on their individual ground samples rather than assuming a level shoulder.
-        for(int u=-1;u<=1;u+=2) for(int v=-1;v<=1;v+=2){
-            var local=new Vector3(u*1.28f,0,v*.75f);
-            var ground=TerritoryPlacement.Ground(t,X(rack.ToGlobal(local))).Y-rack.GlobalPosition.Y;
-            float high=v==-1?2.16f:2.38f;
-            Piece(rack,new(local.X,(ground+high)*.5f-.06f,local.Z),new(.095f,high-ground+.12f,.095f),Timber);
-        }
-        var m1=Paint(a);var m2=Paint(b);
-        for(int i=0;i<5;i++) Piece(rack,new((i-2)*.58f,2.27f,0),new(.582f,.06f,1.89f),i==1||i==3?m2:m1,-.145f);
-    }
-    private static void Flag(Node3D pocket,TerrainScene t,Vector2 at,float yaw,Color c,Color edge)
-    {
-        var flag=new Node3D{Name="TideMarker",Position=TerritoryPlacement.Ground(t,at),Rotation=new(0,yaw,0)};
-        pocket.AddChild(flag);Piece(flag,new(0,.98f,0),new(.11f,2.14f,.11f),Timber);
-        var a=Paint(c);var b=Paint(edge);
-        Piece(flag,new(.27f,1.72f,0),new(.48f,.40f,.035f),a);
-        Piece(flag,new(.43f,1.72f,.001f),new(.11f,.40f,.04f),b);
-    }
+
 }

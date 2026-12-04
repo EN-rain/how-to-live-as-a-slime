@@ -153,6 +153,10 @@ public partial class WorldLandmarks : RefCounted
                 }
                 h = maxf(h, r_crest);
             }
+            if (bz > 281f && bz < 294f && absf(dx_b + 7.9f) < 3.2f)
+            {
+                h = LandmarkWater.CisternHeight(dx_b, bz, h);
+            }
             if (((((bx > -312.0f) && (bx < -168.0f)) && (bz > 164.0f)) && (bz < 280.0f)))
             {
                 float x_cov = (1.0f - _smoothstep(42.0f, 72.0f, absf((bx - RAT_WARREN_BAKED.X))));
@@ -193,13 +197,7 @@ public partial class WorldLandmarks : RefCounted
             if ((d_hs < 82.0f))
             {
                 float cascade_u = rel_hs.Dot(new Vector2(0.7071f, 0.7071f));
-                float step_h = ((73.0f + (2.8f * ((1.0f - _smoothstep(-8.5f, -5.5f, cascade_u))))) - (2.4f * _smoothstep(5.5f, 8.5f, cascade_u)));
-                float d_up = new Vector2((rel_hs.X + 9.2f), (rel_hs.Y + 9.2f)).Length();
-                float d_mid = rel_hs.Length();
-                float d_lo = new Vector2((rel_hs.X - 8.6f), (rel_hs.Y - 8.6f)).Length();
-                step_h -= (0.58f * ((1.0f - _smoothstep(2.6f, 4.2f, d_up))));
-                step_h -= (0.68f * ((1.0f - _smoothstep(4.8f, 7.2f, d_mid))));
-                step_h -= (0.58f * ((1.0f - _smoothstep(2.8f, 4.5f, d_lo))));
+                float step_h = LandmarkWater.AlpineHeight(rel_hs);
                 float hs_t = (1.0f - _smoothstep(28.0f, 82.0f, d_hs));
                 h = lerpf(h, step_h, hs_t);
                 if (((d_hs > 16.5f) && (d_hs < 72.0f)))
@@ -221,7 +219,7 @@ public partial class WorldLandmarks : RefCounted
                 float wadi_meander = (across - (1.6f * sin((along * 0.14f))));
                 float wadi_dip = ((1.65f * ((1.0f - _smoothstep(5.5f, 11.2f, absf(wadi_meander))))) * ((1.0f - _smoothstep(11.0f, 21.0f, absf(along)))));
                 float oa_t = (1.0f - _smoothstep(24.0f, 78.0f, d_oa));
-                h = lerpf(h, (46.0f - wadi_dip), oa_t);
+                h = lerpf(h, LandmarkWater.OasisHeight(new Vector2(x, z), wadi_dip), oa_t);
                 if (((d_oa > 16.5f) && (d_oa < 72.0f)))
                 {
                     float cliff_side = _smoothstep(-9.0f, -21.0f, across);
@@ -242,12 +240,6 @@ public partial class WorldLandmarks : RefCounted
                 float prom_w = (1.0f - _smoothstep(6.0f, 24.0f, d_prom));
                 h += (prom_w * ((4.2f + (0.8f * sin(((x * 0.18f) + (z * 0.16f)))))));
             }
-            Vector2 tp_a = ((shipwreck_cove_xz - (tang_sw * 11.2f)) + (outw_sw * 2.4f));
-            Vector2 tp_b = ((shipwreck_cove_xz - (tang_sw * 6.8f)) + (outw_sw * 3.8f));
-            float tp_a_w = (1.0f - _smoothstep(2.4f, 4.5f, new Vector2((x - tp_a.X), (z - tp_a.Y)).Length()));
-            float tp_b_w = (1.0f - _smoothstep(2.0f, 3.8f, new Vector2((x - tp_b.X), (z - tp_b.Y)).Length()));
-            h = lerpf(h, 0.08f, (tp_a_w * 0.85f));
-            h = lerpf(h, 0.08f, (tp_b_w * 0.85f));
         }
         return h;
     }
@@ -424,6 +416,10 @@ public partial class WorldLandmarks : RefCounted
 
     public static bool is_in_landmark_exclusion(float x, float z, bool is_grass = false, Vector2 webwood_center = default)
     {
+        // The starter clearing is independent of the Webwood trail. Previously
+        // callers passed the origin as the forest center to clear this patch.
+        if (x * x + z * z < (is_grass ? 25f : 121f))
+            return true;
         if (((((x >= -845.0f) && (x <= -795.0f)) && (z >= 306.0f)) && (z <= 360.0f)))
         {
             if ((!(is_grass) && (((((x >= -832.0f) && (x <= -808.0f)) && (z >= 310.0f)) && (z <= 356.0f)))))
@@ -763,6 +759,12 @@ public partial class WorldLandmarks : RefCounted
                 return "Skeleton Catacombs · Passage";
             }
         }
+        // Keep the portal approach distinct from the wider mesa, but let
+        // the buried descent and rooms above take precedence underground.
+        if (new Vector2(pos.X, pos.Z).DistanceSquaredTo(SKEL_CAVE_MOUTH) <= 22f * 22f)
+        {
+            return "Skeleton Crypt Entrance";
+        }
         if ((((((pos.X >= RAT_BOX_MIN.X) && (pos.X <= RAT_BOX_MAX.X)) && (pos.Z >= RAT_BOX_MIN.Y)) && (pos.Z <= (RAT_BOX_MAX.Y + 6.0f))) && (pos.Y < (overworld_h - 1.5f))))
         {
             float rbx = (pos.X - RAT_WARREN_OFFSET.X);
@@ -845,5 +847,158 @@ public partial class WorldLandmarks : RefCounted
             return "Southern Coastline";
         }
         return "Emerald Forest Valley";
+    }
+}
+
+// One footprint drives the carved beds, water mesh, spillways and motor.
+// Kept with WorldLandmarks so the existing terrain/grass cache keys include it.
+internal static class LandmarkWater
+{
+    internal static readonly Vector2 Downhill = new(0.70710678f, 0.70710678f);
+    internal static readonly Vector2 Across = new(-0.70710678f, 0.70710678f);
+    private static readonly Vector2 Springs = WorldLandmarks.ALPINE_HOTSPRING_CENTER;
+    private static readonly Vector2 Oasis = WorldLandmarks.MESA_OASIS_CENTER;
+    private static readonly Vector2 CoveOut = new Vector2(1060, 2260).Normalized();
+    private static readonly Vector2 CoveSide = new(-CoveOut.Y, CoveOut.X);
+
+    internal readonly record struct Basin(string Name, Vector2 Center, Vector2 Axis, float Length,
+        float Width, float Phase, float Level, float Depth)
+    {
+        private float Bend(float u) => .096f * (MathF.Sin(3.4f * u + Phase) - MathF.Sin(Phase));
+        private float Bulge(float u) => 1f + .13f * MathF.Sin(4.5f * u + Phase) + .045f * MathF.Cos(8f * u - Phase);
+        private Vector2 Normal => new(-Axis.Y, Axis.X);
+
+        internal float Radius(Vector2 p)
+        {
+            Vector2 d = p - Center;
+            float u = d.Dot(Axis) / Length;
+            float v = (d.Dot(Normal) / Width - Bend(u)) / Bulge(u);
+            return MathF.Sqrt(u * u + v * v);
+        }
+
+        internal Vector2 Offset(float u, float v) =>
+            Axis * (u * Length) + Normal * ((v * Bulge(u) + Bend(u)) * Width);
+
+        internal float Carve(Vector2 p, float terrace)
+        {
+            float r = Radius(p);
+            float core = 1f - WorldLandmarks._smoothstep(.36f, 1.23f, r);
+            return terrace + (Level - Depth - terrace) * core;
+        }
+
+        internal bool Contains(Vector2 p, float ground) =>
+            ground < Level - .015f && Radius(p) < 1.13f;
+    }
+
+    internal static readonly Basin Source = new("UpperSourcePool", Springs - new Vector2(9.2f, 9.2f),
+        Downhill, 3.72f, 3.03f, .72f, 75.66f, .63f);
+    internal static readonly Basin Thermal = new("MainThermalPool", Springs, Downhill,
+        6.83f, 4.78f, 2.15f, 72.82f, .87f);
+    internal static readonly Basin Runoff = new("LowerRunoffPool", Springs + new Vector2(8.6f, 8.6f),
+        Downhill, 4.24f, 3.29f, 3.72f, 70.46f, .65f);
+    internal static readonly Basin West = new("OasisWadiWest", Oasis + new Vector2(-4.8f, 2.2f),
+        new Vector2(.58f, .815f).Normalized(), 7.5f, 4.77f, 1.72f, 45.18f, .89f);
+    internal static readonly Basin East = new("OasisWadiEast", Oasis + new Vector2(5.2f, -4.6f),
+        new Vector2(.74f, .67f).Normalized(), 6.83f, 4.55f, 4.9f, 45.18f, .81f);
+
+    internal readonly record struct Spillway(float Start, float End, float High, float Low, float HalfWidth)
+    {
+        internal float Center(float t) => .16f * MathF.Sin(t * MathF.PI);
+        internal float Width(float t) => HalfWidth * (1f - .15f * MathF.Sin(t * 4.5f));
+        internal float Surface(float t) =>
+            Mathf.Lerp(High, Low, WorldLandmarks._smoothstep(.12f, 1.04f, t));
+
+        internal Vector3 Point(float t, float side)
+        {
+            var xz = Springs + Downhill * Mathf.Lerp(Start, End, t) + Across * (Center(t) + Width(t) * side);
+            float sink = .16f * WorldLandmarks._smoothstep(.83f, 1f, t);
+            return new Vector3(xz.X, Surface(t) + .022f - sink, xz.Y);
+        }
+
+        internal float Carve(float along, float across, float bed)
+        {
+            float t = (along - Start) / (End - Start);
+            if (t <= 0 || t >= 1) return bed;
+            float side = MathF.Abs(across - Center(t)) / Width(t);
+            float throat = 1f - WorldLandmarks._smoothstep(.76f, 1.67f, side);
+            float join = WorldLandmarks._smoothstep(0, .15f, t) * (1f - WorldLandmarks._smoothstep(.84f, 1, t));
+            return Mathf.Lerp(bed, MathF.Min(bed, Surface(t) - .43f), throat * join);
+        }
+
+        internal bool Contains(float along, float across, float ground, out float level)
+        {
+            float t = (along - Start) / (End - Start);
+            level = Surface(t);
+            return t >= 0 && t <= 1 && MathF.Abs(across - Center(t)) <= Width(t) && ground < level;
+        }
+    }
+
+    internal static readonly Spillway UpperFall = new(-10.9f, -4.55f, Source.Level, Thermal.Level, 1.12f);
+    internal static readonly Spillway LowerFall = new(4.65f, 10.0f, Thermal.Level, Runoff.Level, .99f);
+
+    internal static float AlpineHeight(Vector2 rel)
+    {
+        float a = rel.Dot(Downhill);
+        float b = rel.Dot(Across);
+        float step = 73.32f + 2.8f * (1f - WorldLandmarks._smoothstep(-9.25f, -6.35f, a))
+            - 2.4f * WorldLandmarks._smoothstep(7.6f, 9.4f, a);
+        // Keep the lip above the source water except along the actual cut.
+        if (MathF.Abs(b) > 10 || MathF.Abs(a) > 19) return step;
+        Vector2 p = rel + Springs;
+        float bed = Source.Carve(p, Thermal.Carve(p, Runoff.Carve(p, step)));
+        return UpperFall.Carve(a, b, LowerFall.Carve(a, b, bed));
+    }
+
+    internal static float OasisHeight(Vector2 p, float wadi)
+    {
+        // A dry saddle under the broken aqueduct separates the two pools.
+        float bank = 46f - wadi * .20f;
+        return MathF.Min(West.Carve(p, bank), East.Carve(p, bank));
+    }
+
+    internal static float CisternHeight(float dx, float z, float height)
+    {
+        // Carve after the vault roof minimum, strictly inside the paved opening.
+        float end = MathF.Max(MathF.Abs(z - 287.52f) - 4.4f, 0f);
+        float x = MathF.Abs(dx + 7.9f) + .48f * (1f - WorldLandmarks._smoothstep(282f, 286f, z));
+        float cut = (1f - WorldLandmarks._smoothstep(1.46f, 3.1f, x))
+            * (1f - WorldLandmarks._smoothstep(0f, 1.77f, end));
+        return Mathf.Lerp(height, WorldLandmarks.RAT_SWAMP_WATER_Y - .58f, cut);
+    }
+
+    internal static float TideHeight(float x, float z, float sea, float h)
+    {
+        // Resolve after the continental falloff. The ocean itself fills both
+        // hollows; a second translucent oval at sea+24cm made a visible seam.
+        var rel = new Vector2(x, z) - WorldLandmarks.shipwreck_cove_xz;
+        if (MathF.Abs(rel.X) > 18 || MathF.Abs(rel.Y) > 14) return h;
+        float side = rel.Dot(CoveSide);
+        if (side > -2f) return h;
+        float outward = rel.Dot(CoveOut);
+        float da = new Vector2((side + 11.2f) / 3.72f, (outward - 2.4f) / 2.92f).Length();
+        float db = new Vector2((side + 6.8f) / 2.95f, (outward - 3.8f) / 2.56f).Length();
+        float d = MathF.Min(da, db);
+        float shelf = Mathf.Lerp(sea - .63f, sea + .42f, WorldLandmarks._smoothstep(.30f, 1.26f, d));
+        return Mathf.Lerp(shelf, h, WorldLandmarks._smoothstep(1.18f, 1.61f, d));
+    }
+
+    internal static bool TryLevel(Vector3 pos, float ground, out float level)
+    {
+        level = -9999;
+        if (pos.Y < 41f || pos.Y > 82f) return false;
+        var p = new Vector2(pos.X, pos.Z);
+        if (p.DistanceSquaredTo(Springs) < 400f)
+        {
+            Vector2 rel = p - Springs;
+            float a = rel.Dot(Downhill), b = rel.Dot(Across);
+            if (UpperFall.Contains(a, b, ground, out level) || LowerFall.Contains(a, b, ground, out level))
+                return true;
+            Basin pool = a < -7.8f ? Source : a > 7.72f ? Runoff : Thermal;
+            level = pool.Level;
+            return pool.Contains(p, ground);
+        }
+        if (p.DistanceSquaredTo(Oasis) > 256f) return false;
+        level = West.Level;
+        return West.Contains(p, ground) || East.Contains(p, ground);
     }
 }

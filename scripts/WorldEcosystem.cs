@@ -70,7 +70,7 @@ public partial class WorldEcosystem : Node3D
     public GDict _mat_cache = new GDict();
     public GDict _normalized_mesh_cache = new GDict();
     public GDict _model_y_bounds_cache = new GDict();
-    public GDict _weapon_cache = new GDict();
+    private readonly Dictionary<string, PackedScene> _equipmentScenes = new();
     public StandardMaterial3D _mat_glow_eye;
     private readonly Dictionary<long, List<LivingActor>> _spatialGrid = new(128);
     public float _village_provoked_timer = 0.0f;
@@ -119,14 +119,7 @@ public partial class WorldEcosystem : Node3D
             player_slime = (root.GetNodeOrNull("Slime") as Slime);
             _terrain = root.GetNodeOrNull("TerrainScene") as TerrainScene;
             _time_weather = (root.GetNodeOrNull("WorldTimeWeather") as WorldTimeWeather);
-            while ((is_instance_valid(_terrain) && _terrain._android_build_in_progress))
-            {
-                if (!(IsInsideTree()))
-                {
-                    return;
-                }
-                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            }
+
             if (!(IsInsideTree()))
             {
                 return;
@@ -155,7 +148,7 @@ public partial class WorldEcosystem : Node3D
             nav_graph.build(_village_root);
             _scan_model_library();
             await desktopBoot.PaintPhase("Placing wildlife and villagers…");
-            _spawn_all_populations();
+            await SpawnAllPopulations(desktopBoot);
             await desktopBoot.PaintPhase("Opening up the nearby territories…");
             _register_territory_expansion();
             desktopBoot.MarkPopulated();
@@ -181,7 +174,12 @@ public partial class WorldEcosystem : Node3D
         expansion.AddChild(humanoids);
         WildlifeTerritories.Add(this, _terrain, wildlife);
         RegisterHumanoidTerritories(humanoids);
+        ThresholdScenery.Add(_terrain);
+        _terrain.FinishFootpaths();
         _stations = humanoids.GetNodeOrNull<TerritoryExchanges>("AlpineRoadCamp/TerritoryExchanges");
+        var fare = new FieldFare(this, _terrain, expansion);
+        fare.Stock();
+        if (_stations != null) _stations.Fare = fare;
     }
 
     partial void RegisterHumanoidTerritories(Node3D root);
@@ -281,7 +279,9 @@ public partial class WorldEcosystem : Node3D
         AddChild(_hp_bar_mm);
     }
 
-    public void _spawn_all_populations()
+    public void _spawn_all_populations() => SpawnAllPopulations(null).GetAwaiter().GetResult();
+
+    private async Task SpawnAllPopulations(DesktopWorldBoot boot)
     {
         Vector2 vc = new Vector2(VillageBuilder.VILLAGE_CENTER.X, VillageBuilder.VILLAGE_CENTER.Z);
         List<Vector2> guard_posts = nav_graph.get_guard_posts();
@@ -305,6 +305,7 @@ public partial class WorldEcosystem : Node3D
                 }
             }
             _spawn_actor(new GDict { { "name", (is_ranged ? "Crossbow Guard" : "Town Guard") }, { "category", "npc" }, { "glb", glb }, { "scale", 1.30f }, { "faction", (int)(LivingActor.Faction.VILLAGE) }, { "role", (int)(LivingActor.RoleKind.GUARD) }, { "attack_kind", (int)((is_ranged ? LivingActor.AttackKind.RANGED_BOW : LivingActor.AttackKind.MELEE)) }, { "pos_xz", start_xz }, { "patrol", Variant.From(patrol.ToArray()) }, { "hp", 145.0f }, { "walk_spd", 2.9f }, { "run_spd", 5.9f }, { "range", (is_ranged ? 14.0f : 2.5f) }, { "aggro", 24.0f }, { "dmg", (!(is_ranged) ? 18.0f : 14.0f) }, { "cd", (is_ranged ? 1.35f : 1.10f) }, { "hp_h", 3.25f }, { "rad", 0.85f }, { "eq_r", (is_ranged ? "res://assets/npcs/crossbow_1handed.gltf" : "res://assets/npcs/sword_1handed.gltf") }, { "eq_l", (is_ranged ? "" : "res://assets/npcs/shield_badge.gltf") } });
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         }
         float fallback_yaw = (PI * 0.5f);
         GArray villager_defs = new GArray { new GDict { { "name", "Market Merchant" }, { "glb", "res://assets/npcs/Rogue_Hooded.glb" }, { "role", (int)(LivingActor.RoleKind.MERCHANT) }, { "eq_r", "" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((stalls.Count > 0) ? VVec2(stalls[0]["pos"]) : (vc + (new Vector2(-10.4f, -8.6f) * 1.4f))) }, { "yaw", ((stalls.Count > 0) ? VFloat(stalls[0]["yaw"]) : fallback_yaw) }, { "work", "Cheer" }, { "start_work", true } }, new GDict { { "name", "Produce Vendor" }, { "glb", "res://assets/npcs/Rogue.glb" }, { "role", (int)(LivingActor.RoleKind.MERCHANT) }, { "eq_r", "" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((stalls.Count > 1) ? VVec2(stalls[1]["pos"]) : (vc + (new Vector2(-10.4f, -4.6f) * 1.4f))) }, { "yaw", ((stalls.Count > 1) ? VFloat(stalls[1]["yaw"]) : fallback_yaw) }, { "work", "Interact" }, { "start_work", true } }, new GDict { { "name", "Tea & Herb Seller" }, { "glb", "res://assets/npcs/Mage.glb" }, { "role", (int)(LivingActor.RoleKind.MERCHANT) }, { "eq_r", "res://assets/npcs/mug_full.gltf" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((stalls.Count > 2) ? VVec2(stalls[2]["pos"]) : (vc + (new Vector2(-10.4f, 4.6f) * 1.4f))) }, { "yaw", ((stalls.Count > 2) ? VFloat(stalls[2]["yaw"]) : fallback_yaw) }, { "work", "Use_Item" }, { "start_work", true } }, new GDict { { "name", "Bakery Keeper" }, { "glb", "res://assets/npcs/Barbarian.glb" }, { "role", (int)(LivingActor.RoleKind.MERCHANT) }, { "eq_r", "" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((stalls.Count > 3) ? VVec2(stalls[3]["pos"]) : (vc + (new Vector2(10.4f, -4.6f) * 1.4f))) }, { "yaw", ((stalls.Count > 3) ? VFloat(stalls[3]["yaw"]) : -fallback_yaw) }, { "work", "Cheer" }, { "start_work", true } }, new GDict { { "name", "Spice & Barrel Trader" }, { "glb", "res://assets/npcs/Rogue_Hooded.glb" }, { "role", (int)(LivingActor.RoleKind.MERCHANT) }, { "eq_r", "" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((stalls.Count > 4) ? VVec2(stalls[4]["pos"]) : (vc + (new Vector2(10.4f, 4.6f) * 1.4f))) }, { "yaw", ((stalls.Count > 4) ? VFloat(stalls[4]["yaw"]) : -fallback_yaw) }, { "work", "Interact" }, { "start_work", true } }, new GDict { { "name", "Market Shopper" }, { "glb", "res://assets/npcs/Barbarian.glb" }, { "role", (int)(LivingActor.RoleKind.ARTISAN) }, { "eq_r", "" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((socials.Count > 0) ? VVec2(socials[0]["pos"]) : (vc + (new Vector2(-6.3f, -8.6f) * 1.4f))) }, { "yaw", ((socials.Count > 0) ? VFloat(socials[0]["yaw"]) : -fallback_yaw) }, { "work", "Interact" }, { "start_work", true } }, new GDict { { "name", "Town Browser" }, { "glb", "res://assets/npcs/Rogue.glb" }, { "role", (int)(LivingActor.RoleKind.ARTISAN) }, { "eq_r", "" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((socials.Count > 3) ? VVec2(socials[3]["pos"]) : (vc + (new Vector2(6.3f, -8.6f) * 1.4f))) }, { "yaw", ((socials.Count > 3) ? VFloat(socials[3]["yaw"]) : fallback_yaw) }, { "work", "Use_Item" }, { "start_work", true } }, new GDict { { "name", "Well Gossip" }, { "glb", "res://assets/npcs/Rogue_Hooded.glb" }, { "role", (int)(LivingActor.RoleKind.ARTISAN) }, { "eq_r", "" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((socials.Count > 6) ? VVec2(socials[6]["pos"]) : (vc + (new Vector2(-2.8f, 2.8f) * 1.4f))) }, { "yaw", ((socials.Count > 6) ? VFloat(socials[6]["yaw"]) : -0.8f) }, { "work", "Cheer" }, { "start_work", true } }, new GDict { { "name", "Villager Guest" }, { "glb", "res://assets/npcs/Mage.glb" }, { "role", (int)(LivingActor.RoleKind.ARTISAN) }, { "eq_r", "" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((socials.Count > 7) ? VVec2(socials[7]["pos"]) : (vc + (new Vector2(2.8f, -2.8f) * 1.4f))) }, { "yaw", ((socials.Count > 7) ? VFloat(socials[7]["yaw"]) : 2.3f) }, { "work", "Interact" }, { "start_work", true } }, new GDict { { "name", "Innkeeper" }, { "glb", "res://assets/npcs/Barbarian.glb" }, { "role", (int)(LivingActor.RoleKind.MERCHANT) }, { "eq_r", "res://assets/npcs/mug_full.gltf" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", (vc + (new Vector2(-15.2f, -7.8f) * 1.4f)) }, { "yaw", fallback_yaw }, { "work", "Cheer" }, { "start_work", true } }, new GDict { { "name", "Inn Patron" }, { "glb", "res://assets/npcs/Rogue.glb" }, { "role", (int)(LivingActor.RoleKind.ARTISAN) }, { "eq_r", "res://assets/npcs/mug_full.gltf" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((socials.Count > 9) ? VVec2(socials[9]["pos"]) : (vc + (new Vector2(-13.1f, -9.8f) * 1.4f))) }, { "yaw", ((socials.Count > 9) ? VFloat(socials[9]["yaw"]) : -fallback_yaw) }, { "work", "Sit_Chair_Idle" }, { "start_work", true } }, new GDict { { "name", "Village Blacksmith" }, { "glb", "res://assets/npcs/Barbarian.glb" }, { "role", (int)(LivingActor.RoleKind.ARTISAN) }, { "eq_r", "res://assets/npcs/axe_1handed.gltf" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", (vc + (new Vector2(6.9f, 14.5f) * 1.4f)) }, { "yaw", -fallback_yaw }, { "work", "Interact" }, { "start_work", true } }, new GDict { { "name", "Town Apothecary" }, { "glb", "res://assets/npcs/Mage.glb" }, { "role", (int)(LivingActor.RoleKind.ARTISAN) }, { "eq_r", "res://assets/npcs/staff.gltf" }, { "eq_l", "res://assets/npcs/spellbook_open.gltf" }, { "kind", (int)(LivingActor.AttackKind.RANGED_SPELL) }, { "pos", ((socials.Count > 4) ? VVec2(socials[4]["pos"]) : (vc + (new Vector2(6.3f, -4.6f) * 1.4f))) }, { "yaw", ((socials.Count > 4) ? VFloat(socials[4]["yaw"]) : fallback_yaw) }, { "work", "Use_Item" }, { "start_work", true } }, new GDict { { "name", "Court Scholar" }, { "glb", "res://assets/npcs/Mage.glb" }, { "role", (int)(LivingActor.RoleKind.ARTISAN) }, { "eq_r", "res://assets/npcs/spellbook_open.gltf" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.RANGED_SPELL) }, { "pos", ((socials.Count > 12) ? VVec2(socials[12]["pos"]) : (vc + (new Vector2(-5.2f, -13.8f) * 1.4f))) }, { "yaw", ((socials.Count > 12) ? VFloat(socials[12]["yaw"]) : 0.2f) }, { "work", "Use_Item" }, { "start_work", true } }, new GDict { { "name", "Harbor Fisherman" }, { "glb", "res://assets/npcs/Rogue.glb" }, { "role", (int)(LivingActor.RoleKind.FISHERMAN) }, { "eq_r", "" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", (!((fisher_route.Count == 0)) ? fisher_route[(fisher_route.Count - 1)] : (vc + new Vector2(80, 120))) }, { "patrol", Variant.From(fisher_route.ToArray()) } } };
@@ -316,12 +317,14 @@ public partial class WorldEcosystem : Node3D
                 v_cfg["yaw"] = VDict(vd)["yaw"];
             }
             _spawn_actor(v_cfg);
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         }
         GArray livestock = new GArray { new GDict { { "name", "Village Cow" }, { "glb", "res://assets/animals/Cow.glb" }, { "scale", 0.64f }, { "role", (int)(LivingActor.RoleKind.ANIMAL) }, { "pos", ((paddocks.Count > 0) ? paddocks[0] : (vc + (new Vector2(-44, 68) * 1.4f))) }, { "h", 2.6f }, { "rad", 1.05f } }, new GDict { { "name", "Spotted Cow" }, { "glb", "res://assets/animals/Cow.glb" }, { "scale", 0.62f }, { "role", (int)(LivingActor.RoleKind.ANIMAL) }, { "pos", ((paddocks.Count > 1) ? paddocks[1] : (vc + (new Vector2(44, 68) * 1.4f))) }, { "h", 2.55f }, { "rad", 1.05f } }, new GDict { { "name", "Chestnut Horse" }, { "glb", "res://assets/animals/Horse.glb" }, { "scale", 0.70f }, { "role", (int)(LivingActor.RoleKind.ANIMAL) }, { "pos", ((paddocks.Count > 2) ? paddocks[2] : (vc + (new Vector2(-78, -28) * 1.4f))) }, { "h", 3.0f }, { "rad", 1.05f } }, new GDict { { "name", "White Horse" }, { "glb", "res://assets/animals/Horse_White.glb" }, { "scale", 0.70f }, { "role", (int)(LivingActor.RoleKind.ANIMAL) }, { "pos", ((paddocks.Count > 3) ? paddocks[3] : (vc + (new Vector2(78, -28) * 1.4f))) }, { "h", 3.0f }, { "rad", 1.05f } }, new GDict { { "name", "Plaza Pup" }, { "glb", "res://assets/animals/ShibaInu.glb" }, { "scale", 0.46f }, { "role", (int)(LivingActor.RoleKind.DOG) }, { "pos", (vc + (new Vector2(-2.6f, 5.6f) * 1.4f)) }, { "h", 1.75f }, { "rad", 0.75f } }, new GDict { { "name", "Inn Hound" }, { "glb", "res://assets/animals/ShibaInu.glb" }, { "scale", 0.48f }, { "role", (int)(LivingActor.RoleKind.DOG) }, { "pos", (vc + (new Vector2(-12.6f, -4.0f) * 1.4f)) }, { "h", 1.80f }, { "rad", 0.75f } }, new GDict { { "name", "Gatehouse Hound" }, { "glb", "res://assets/animals/ShibaInu.glb" }, { "scale", 0.48f }, { "role", (int)(LivingActor.RoleKind.DOG) }, { "pos", (vc + (new Vector2(3.5f, 48.0f) * 1.4f)) }, { "h", 1.80f }, { "rad", 0.75f } } };
         foreach (Variant a in livestock)
         {
             bool is_dog = ((LivingActor.RoleKind)VInt(VDict(a)["role"]) == LivingActor.RoleKind.DOG);
             _spawn_actor(new GDict { { "name", VDict(a)["name"] }, { "category", "animal" }, { "glb", VDict(a)["glb"] }, { "scale", VDict(a)["scale"] }, { "faction", (int)((is_dog ? LivingActor.Faction.VILLAGE : LivingActor.Faction.NEUTRAL)) }, { "role", VDict(a)["role"] }, { "attack_kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos_xz", VDict(a)["pos"] }, { "hp", (is_dog ? 80.0f : 65.0f) }, { "walk_spd", 2.2f }, { "run_spd", 6.4f }, { "range", 2.1f }, { "aggro", (is_dog ? 15.0f : 0.0f) }, { "dmg", 10.0f }, { "cd", 1.0f }, { "hp_h", DGet(VDict(a), "h", 2.2f) }, { "rad", DGet(VDict(a), "rad", 0.90f) } });
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         }
         Vector2 dock_shore_xz = (_has_dock ? _dock_shore_xy : new Vector2(656.6f, 2448.0f));
         if (((!(_has_dock) && (_village_root != null)) && _village_root.HasMeta("dock_shore_xy")))
@@ -334,7 +337,9 @@ public partial class WorldEcosystem : Node3D
         }
         WildlifeHabitatMap habitat_map = new WildlifeHabitatMap();
         habitat_map.build_from_terrain(_terrain, vc, dock_shore_xz, wildlife_weight_mask_override);
-        List<GDict> wild_specs = habitat_map.generate_wildlife_spawns();
+        if (boot != null) await boot.PaintPhase("Finding habitats for wildlife.");
+        List<GDict> wild_specs = await habitat_map.GenerateWildlifeSpawns(boot);
+        if (boot != null) await boot.PaintPhase("Placing wildlife in their habitats.");
         foreach (GDict wa in wild_specs)
         {
             GDict w_cfg = new GDict { { "name", wa["name"] }, { "category", "animal" }, { "glb", wa["glb"] }, { "scale", (float)(DFloat(wa, "scale", 1.0f)) }, { "faction", (int)(LivingActor.Faction.NEUTRAL) }, { "role", (int)(LivingActor.RoleKind.ANIMAL) }, { "attack_kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos_xz", wa["pos"] }, { "tc", DGet(wa, "tc", wa["pos"]) }, { "tr", (float)(DFloat(wa, "tr", 38.0f)) }, { "hp", (float)(DFloat(wa, "hp", 55.0f)) }, { "walk_spd", (float)(DFloat(wa, "walk_spd", 2.6f)) }, { "run_spd", (float)(DFloat(wa, "run_spd", 7.2f)) }, { "range", 1.6f }, { "aggro", 0.0f }, { "dmg", 0.0f }, { "cd", 1.5f }, { "hp_h", (float)(DFloat(wa, "hp_h", DFloat(wa, "h", 1.4f))) }, { "rad", (float)(DFloat(wa, "rad", 0.55f)) } };
@@ -347,6 +352,7 @@ public partial class WorldEcosystem : Node3D
                 w_cfg["gait"] = str(wa["gait"]);
             }
             _spawn_actor(w_cfg);
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         }
         Vector2 rw_shift = (WorldLandmarks.RAT_WARREN_MOUTH - new Vector2(-235.0f, 415.0f));
         GArray beast_specs = new GArray { new GDict { { "name", "Alpha Dire Wolf" }, { "glb", "res://assets/mobs/Wolf.glb" }, { "scale", 0.98f }, { "pos", new Vector2(290.0f, -244.0f) }, { "tc", new Vector2(290.0f, -240.0f) }, { "tr", 34.0f }, { "lr", 105.0f }, { "pack", new StringName("wolf_pack") }, { "hp", 185.0f }, { "dmg", 20.0f }, { "h", 2.85f }, { "rad", 1.05f } }, new GDict { { "name", "Timber Wolf" }, { "glb", "res://assets/mobs/Wolf.glb" }, { "scale", 0.76f }, { "pos", new Vector2(278.0f, -234.0f) }, { "tc", new Vector2(290.0f, -240.0f) }, { "tr", 42.0f }, { "lr", 105.0f }, { "pack", new StringName("wolf_pack") }, { "hp", 95.0f }, { "dmg", 14.0f }, { "h", 2.25f }, { "rad", 0.90f } }, new GDict { { "name", "Timber Wolf" }, { "glb", "res://assets/mobs/Wolf.glb" }, { "scale", 0.74f }, { "pos", new Vector2(302.0f, -236.0f) }, { "tc", new Vector2(290.0f, -240.0f) }, { "tr", 42.0f }, { "lr", 105.0f }, { "pack", new StringName("wolf_pack") }, { "hp", 95.0f }, { "dmg", 14.0f }, { "h", 2.20f }, { "rad", 0.90f } }, new GDict { { "name", "Timber Wolf" }, { "glb", "res://assets/mobs/Wolf.glb" }, { "scale", 0.78f }, { "pos", new Vector2(292.0f, -220.0f) }, { "tc", new Vector2(290.0f, -240.0f) }, { "tr", 46.0f }, { "lr", 105.0f }, { "pack", new StringName("wolf_pack") }, { "hp", 95.0f }, { "dmg", 14.0f }, { "h", 2.30f }, { "rad", 0.90f } }, new GDict { { "name", "Crag Ridge Stalker" }, { "glb", "res://assets/mobs/Wolf.glb" }, { "scale", 0.76f }, { "pos", new Vector2(270.0f, -226.0f) }, { "tc", new Vector2(280.0f, -230.0f) }, { "tr", 44.0f }, { "lr", 105.0f }, { "pack", new StringName("wolf_pack") }, { "hp", 100.0f }, { "dmg", 15.0f }, { "h", 2.25f }, { "rad", 0.90f } }, new GDict { { "name", "Howlcrest Sentinel" }, { "glb", "res://assets/mobs/Wolf.glb" }, { "scale", 0.78f }, { "pos", new Vector2(312.0f, -234.0f) }, { "tc", new Vector2(304.0f, -236.0f) }, { "tr", 44.0f }, { "lr", 105.0f }, { "pack", new StringName("wolf_pack") }, { "hp", 100.0f }, { "dmg", 15.0f }, { "h", 2.30f }, { "rad", 0.90f } }, new GDict { { "name", "Pine Gorge Hunter" }, { "glb", "res://assets/mobs/Wolf.glb" }, { "scale", 0.74f }, { "pos", new Vector2(296.0f, -210.0f) }, { "tc", new Vector2(290.0f, -222.0f) }, { "tr", 48.0f }, { "lr", 105.0f }, { "pack", new StringName("wolf_pack") }, { "hp", 92.0f }, { "dmg", 14.0f }, { "h", 2.20f }, { "rad", 0.90f } }, new GDict { { "name", "Broodmother Spider" }, { "glb", "res://assets/mobs/Spider.glb" }, { "scale", 1.18f }, { "pos", new Vector2(-410.0f, 480.0f) }, { "tc", new Vector2(-410.0f, 480.0f) }, { "tr", 42.0f }, { "lr", 152.0f }, { "pack", new StringName("spider_brood") }, { "hp", 240.0f }, { "dmg", 22.0f }, { "h", 3.00f }, { "rad", 1.30f }, { "aggro", 26.0f }, { "run_spd", 7.0f } }, new GDict { { "name", "Broodguard Weaver" }, { "glb", "res://assets/mobs/Spider.glb" }, { "scale", 0.88f }, { "pos", new Vector2(-426.0f, 466.0f) }, { "tc", new Vector2(-410.0f, 480.0f) }, { "tr", 54.0f }, { "lr", 152.0f }, { "pack", new StringName("spider_brood") }, { "hp", 115.0f }, { "dmg", 15.0f }, { "h", 2.25f }, { "rad", 1.00f }, { "aggro", 24.0f }, { "run_spd", 7.2f } }, new GDict { { "name", "Broodguard Weaver" }, { "glb", "res://assets/mobs/Spider.glb" }, { "scale", 0.84f }, { "pos", new Vector2(-394.0f, 496.0f) }, { "tc", new Vector2(-410.0f, 480.0f) }, { "tr", 54.0f }, { "lr", 152.0f }, { "pack", new StringName("spider_brood") }, { "hp", 110.0f }, { "dmg", 15.0f }, { "h", 2.20f }, { "rad", 1.00f }, { "aggro", 24.0f }, { "run_spd", 7.2f } }, new GDict { { "name", "Broodguard Weaver" }, { "glb", "res://assets/mobs/Spider.glb" }, { "scale", 0.86f }, { "pos", new Vector2(-424.0f, 494.0f) }, { "tc", new Vector2(-410.0f, 480.0f) }, { "tr", 54.0f }, { "lr", 152.0f }, { "pack", new StringName("spider_brood") }, { "hp", 112.0f }, { "dmg", 15.0f }, { "h", 2.20f }, { "rad", 1.00f }, { "aggro", 24.0f }, { "run_spd", 7.2f } }, new GDict { { "name", "Broodguard Weaver" }, { "glb", "res://assets/mobs/Spider.glb" }, { "scale", 0.84f }, { "pos", new Vector2(-396.0f, 464.0f) }, { "tc", new Vector2(-410.0f, 480.0f) }, { "tr", 54.0f }, { "lr", 152.0f }, { "pack", new StringName("spider_brood") }, { "hp", 110.0f }, { "dmg", 15.0f }, { "h", 2.20f }, { "rad", 1.00f }, { "aggro", 24.0f }, { "run_spd", 7.2f } }, new GDict { { "name", "Webwood Spider" }, { "glb", "res://assets/mobs/Spider.glb" }, { "scale", 0.74f }, { "pos", new Vector2(-394.0f, 474.0f) }, { "tc", new Vector2(-410.0f, 480.0f) }, { "tr", 78.0f }, { "lr", 155.0f }, { "pack", new StringName("spider_brood") }, { "hp", 86.0f }, { "dmg", 13.0f }, { "h", 2.00f }, { "rad", 0.92f }, { "run_spd", 7.4f } }, new GDict { { "name", "Webwood Spider" }, { "glb", "res://assets/mobs/Spider.glb" }, { "scale", 0.72f }, { "pos", new Vector2(-426.0f, 488.0f) }, { "tc", new Vector2(-410.0f, 480.0f) }, { "tr", 78.0f }, { "lr", 155.0f }, { "pack", new StringName("spider_brood") }, { "hp", 84.0f }, { "dmg", 13.0f }, { "h", 1.95f }, { "rad", 0.92f }, { "run_spd", 7.4f } }, new GDict { { "name", "Webwood Spider" }, { "glb", "res://assets/mobs/Spider.glb" }, { "scale", 0.70f }, { "pos", new Vector2(-412.0f, 460.0f) }, { "tc", new Vector2(-410.0f, 480.0f) }, { "tr", 78.0f }, { "lr", 155.0f }, { "pack", new StringName("spider_brood") }, { "hp", 84.0f }, { "dmg", 13.0f }, { "h", 1.95f }, { "rad", 0.92f }, { "run_spd", 7.4f } }, new GDict { { "name", "Webwood Spider" }, { "glb", "res://assets/mobs/Spider.glb" }, { "scale", 0.70f }, { "pos", new Vector2(-408.0f, 502.0f) }, { "tc", new Vector2(-410.0f, 480.0f) }, { "tr", 78.0f }, { "lr", 155.0f }, { "pack", new StringName("spider_brood") }, { "hp", 84.0f }, { "dmg", 13.0f }, { "h", 1.95f }, { "rad", 0.92f }, { "run_spd", 7.4f } }, new GDict { { "name", "Ruin Courtyard Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.00f }, { "pos", (new Vector2(-241.0f, 434.0f) + rw_shift) }, { "tc", (new Vector2(-235.0f, 436.0f) + rw_shift) }, { "tr", 16.0f }, { "lr", 32.0f }, { "pack", new StringName("rat_swarm") }, { "hp", 56.0f }, { "dmg", 11.0f }, { "h", 1.55f }, { "rad", 0.78f } }, new GDict { { "name", "Cloister Scavenger Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.02f }, { "pos", (new Vector2(-252.0f, 434.0f) + rw_shift) }, { "tc", (new Vector2(-252.0f, 434.0f) + rw_shift) }, { "tr", 12.0f }, { "lr", 26.0f }, { "pack", new StringName("rat_swarm") }, { "hp", 58.0f }, { "dmg", 11.0f }, { "h", 1.55f }, { "rad", 0.78f } }, new GDict { { "name", "Watchtower Ruin Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.02f }, { "pos", (new Vector2(-218.0f, 431.0f) + rw_shift) }, { "tc", (new Vector2(-220.0f, 433.0f) + rw_shift) }, { "tr", 14.0f }, { "lr", 28.0f }, { "pack", new StringName("rat_swarm") }, { "hp", 58.0f }, { "dmg", 11.0f }, { "h", 1.55f }, { "rad", 0.78f } }, new GDict { { "name", "Gatehouse Gnawer Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 0.98f }, { "pos", (new Vector2(-231.0f, 450.0f) + rw_shift) }, { "tc", (new Vector2(-235.0f, 448.0f) + rw_shift) }, { "tr", 15.0f }, { "lr", 30.0f }, { "pack", new StringName("rat_swarm") }, { "hp", 54.0f }, { "dmg", 10.0f }, { "h", 1.50f }, { "rad", 0.78f } }, new GDict { { "name", "Barbican Sentry Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.06f }, { "pos", (new Vector2(-236.0f, 486.0f) + rw_shift) }, { "tc", (new Vector2(-235.0f, 486.0f) + rw_shift) }, { "tr", 14.0f }, { "lr", 28.0f }, { "pack", new StringName("rat_swarm") }, { "hp", 60.0f }, { "dmg", 12.0f }, { "h", 1.60f }, { "rad", 0.80f } }, new GDict { { "name", "Granary Ruin Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.00f }, { "pos", (new Vector2(-264.0f, 442.0f) + rw_shift) }, { "tc", (new Vector2(-264.0f, 442.0f) + rw_shift) }, { "tr", 12.0f }, { "lr", 26.0f }, { "pack", new StringName("rat_swarm") }, { "hp", 58.0f }, { "dmg", 11.0f }, { "h", 1.55f }, { "rad", 0.78f } }, new GDict { { "name", "Belfry Scavenger Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.02f }, { "pos", (new Vector2(-206.0f, 441.0f) + rw_shift) }, { "tc", (new Vector2(-206.0f, 441.0f) + rw_shift) }, { "tr", 12.0f }, { "lr", 26.0f }, { "pack", new StringName("rat_swarm") }, { "hp", 58.0f }, { "dmg", 11.0f }, { "h", 1.55f }, { "rad", 0.78f } }, new GDict { { "name", "Plague Rat King" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.65f }, { "pos", (new Vector2(-235.0f, 320.0f) + rw_shift) }, { "tc", (new Vector2(-235.0f, 323.0f) + rw_shift) }, { "tr", 15.0f }, { "lr", 26.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-257.0f, 313.0f) + rw_shift) }, { "bmax", (new Vector2(-213.0f, 349.0f) + rw_shift) }, { "hp", 185.0f }, { "dmg", 18.0f }, { "h", 2.40f }, { "rad", 1.15f } }, new GDict { { "name", "Sanctum Gnaw-Guard" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.10f }, { "pos", (new Vector2(-243.5f, 327.5f) + rw_shift) }, { "tc", (new Vector2(-235.0f, 329.0f) + rw_shift) }, { "tr", 15.0f }, { "lr", 24.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-257.0f, 313.0f) + rw_shift) }, { "bmax", (new Vector2(-213.0f, 349.0f) + rw_shift) }, { "hp", 72.0f }, { "dmg", 13.0f }, { "h", 1.68f }, { "rad", 0.84f } }, new GDict { { "name", "Sanctum Gnaw-Guard" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.08f }, { "pos", (new Vector2(-226.5f, 328.0f) + rw_shift) }, { "tc", (new Vector2(-235.0f, 329.0f) + rw_shift) }, { "tr", 15.0f }, { "lr", 24.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-257.0f, 313.0f) + rw_shift) }, { "bmax", (new Vector2(-213.0f, 349.0f) + rw_shift) }, { "hp", 72.0f }, { "dmg", 13.0f }, { "h", 1.68f }, { "rad", 0.84f } }, new GDict { { "name", "Sewer Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 0.96f }, { "pos", (new Vector2(-243.0f, 375.0f) + rw_shift) }, { "tc", (new Vector2(-235.0f, 378.0f) + rw_shift) }, { "tr", 13.0f }, { "lr", 22.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-251.0f, 364.0f) + rw_shift) }, { "bmax", (new Vector2(-219.0f, 391.0f) + rw_shift) }, { "hp", 50.0f }, { "dmg", 10.0f }, { "h", 1.50f }, { "rad", 0.78f } }, new GDict { { "name", "Sewer Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 0.94f }, { "pos", (new Vector2(-227.0f, 376.0f) + rw_shift) }, { "tc", (new Vector2(-235.0f, 378.0f) + rw_shift) }, { "tr", 13.0f }, { "lr", 22.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-251.0f, 364.0f) + rw_shift) }, { "bmax", (new Vector2(-219.0f, 391.0f) + rw_shift) }, { "hp", 50.0f }, { "dmg", 10.0f }, { "h", 1.50f }, { "rad", 0.78f } }, new GDict { { "name", "Sewer Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.00f }, { "pos", (new Vector2(-241.0f, 385.0f) + rw_shift) }, { "tc", (new Vector2(-235.0f, 378.0f) + rw_shift) }, { "tr", 13.0f }, { "lr", 22.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-251.0f, 364.0f) + rw_shift) }, { "bmax", (new Vector2(-219.0f, 391.0f) + rw_shift) }, { "hp", 50.0f }, { "dmg", 10.0f }, { "h", 1.50f }, { "rad", 0.78f } }, new GDict { { "name", "Sewer Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 0.95f }, { "pos", (new Vector2(-228.0f, 387.0f) + rw_shift) }, { "tc", (new Vector2(-235.0f, 378.0f) + rw_shift) }, { "tr", 13.0f }, { "lr", 22.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-251.0f, 364.0f) + rw_shift) }, { "bmax", (new Vector2(-219.0f, 391.0f) + rw_shift) }, { "hp", 50.0f }, { "dmg", 10.0f }, { "h", 1.50f }, { "rad", 0.78f } }, new GDict { { "name", "Burrow Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 0.98f }, { "pos", (new Vector2(-235.0f, 368.0f) + rw_shift) }, { "tc", (new Vector2(-235.0f, 378.0f) + rw_shift) }, { "tr", 13.0f }, { "lr", 22.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-251.0f, 364.0f) + rw_shift) }, { "bmax", (new Vector2(-219.0f, 391.0f) + rw_shift) }, { "hp", 50.0f }, { "dmg", 10.0f }, { "h", 1.50f }, { "rad", 0.78f } }, new GDict { { "name", "Cistern Bilge Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.00f }, { "pos", (new Vector2(-267.0f, 376.0f) + rw_shift) }, { "tc", (new Vector2(-270.0f, 378.0f) + rw_shift) }, { "tr", 11.0f }, { "lr", 18.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-283.0f, 365.0f) + rw_shift) }, { "bmax", (new Vector2(-257.0f, 390.0f) + rw_shift) }, { "hp", 58.0f }, { "dmg", 11.0f }, { "h", 1.55f }, { "rad", 0.78f } }, new GDict { { "name", "Cistern Bilge Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 0.96f }, { "pos", (new Vector2(-273.0f, 382.0f) + rw_shift) }, { "tc", (new Vector2(-270.0f, 378.0f) + rw_shift) }, { "tr", 11.0f }, { "lr", 18.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-283.0f, 365.0f) + rw_shift) }, { "bmax", (new Vector2(-257.0f, 390.0f) + rw_shift) }, { "hp", 58.0f }, { "dmg", 11.0f }, { "h", 1.55f }, { "rad", 0.78f } }, new GDict { { "name", "Nest Scavenger Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 1.02f }, { "pos", (new Vector2(-199.0f, 374.0f) + rw_shift) }, { "tc", (new Vector2(-198.0f, 377.0f) + rw_shift) }, { "tr", 12.0f }, { "lr", 18.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-211.0f, 364.0f) + rw_shift) }, { "bmax", (new Vector2(-185.0f, 390.0f) + rw_shift) }, { "hp", 60.0f }, { "dmg", 11.0f }, { "h", 1.58f }, { "rad", 0.78f } }, new GDict { { "name", "Nest Scavenger Rat" }, { "glb", "res://assets/mobs/Rat.glb" }, { "scale", 0.98f }, { "pos", (new Vector2(-195.0f, 383.0f) + rw_shift) }, { "tc", (new Vector2(-198.0f, 377.0f) + rw_shift) }, { "tr", 12.0f }, { "lr", 18.0f }, { "pack", new StringName("rat_swarm") }, { "sub", 2 }, { "bmin", (new Vector2(-211.0f, 364.0f) + rw_shift) }, { "bmax", (new Vector2(-185.0f, 390.0f) + rw_shift) }, { "hp", 60.0f }, { "dmg", 11.0f }, { "h", 1.58f }, { "rad", 0.78f } } };
@@ -403,6 +409,7 @@ public partial class WorldEcosystem : Node3D
                 b_cfg["bmax"] = VDict(bm)["bmax"];
             }
             _spawn_actor(b_cfg);
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         }
         GArray skeleton_specs = new GArray { new GDict { { "name", "Skeleton Warrior" }, { "glb", "res://assets/mobs/Skeleton_Warrior.glb" }, { "eq_r", "res://assets/mobs/Skeleton_Blade.gltf" }, { "eq_l", "res://assets/mobs/Skeleton_Shield_Large_A.gltf" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((gate_outs.Count > 0) ? ((gate_outs[0] + new Vector2(-22, -26))) : (vc + new Vector2(-22, -134))) }, { "pack", new StringName("skel_raiders") }, { "night_only", false } }, new GDict { { "name", "Skeleton Minion" }, { "glb", "res://assets/mobs/Skeleton_Minion.glb" }, { "eq_r", "res://assets/mobs/Skeleton_Axe.gltf" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((gate_outs.Count > 2) ? ((gate_outs[2] + new Vector2(-24, 16))) : (vc + new Vector2(-142, 16))) }, { "pack", new StringName("skel_raiders") }, { "night_only", false } }, new GDict { { "name", "Skeleton Marksman" }, { "glb", "res://assets/mobs/Skeleton_Rogue.glb" }, { "eq_r", "res://assets/mobs/Skeleton_Crossbow.gltf" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.RANGED_BOW) }, { "pos", ((gate_outs.Count > 3) ? ((gate_outs[3] + new Vector2(24, -18))) : (vc + new Vector2(142, -18))) }, { "pack", new StringName("skel_raiders") }, { "night_only", false } }, new GDict { { "name", "Skeleton Necromancer" }, { "glb", "res://assets/mobs/Skeleton_Mage.glb" }, { "eq_r", "res://assets/mobs/Skeleton_Staff.gltf" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.RANGED_SPELL) }, { "pos", ((gate_outs.Count > 0) ? ((gate_outs[0] + new Vector2(24, -30))) : (vc + new Vector2(24, -140))) }, { "pack", new StringName("skel_raiders") }, { "night_only", true } }, new GDict { { "name", "Skeleton Raider" }, { "glb", "res://assets/mobs/Skeleton_Warrior.glb" }, { "eq_r", "res://assets/mobs/Skeleton_Blade.gltf" }, { "eq_l", "res://assets/mobs/Skeleton_Shield_Large_A.gltf" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((gate_outs.Count > 2) ? ((gate_outs[2] + new Vector2(-28, -20))) : (vc + new Vector2(-146, -20))) }, { "pack", new StringName("skel_raiders") }, { "night_only", true } }, new GDict { { "name", "Skeleton Skirmisher" }, { "glb", "res://assets/mobs/Skeleton_Minion.glb" }, { "eq_r", "res://assets/mobs/Skeleton_Axe.gltf" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", ((gate_outs.Count > 3) ? ((gate_outs[3] + new Vector2(26, 22))) : (vc + new Vector2(146, 22))) }, { "pack", new StringName("skel_raiders") }, { "night_only", true } }, new GDict { { "name", "Crypt Gate Warrior" }, { "glb", "res://assets/mobs/Skeleton_Warrior.glb" }, { "eq_r", "res://assets/mobs/Skeleton_Blade.gltf" }, { "eq_l", "res://assets/mobs/Skeleton_Shield_Large_A.gltf" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", new Vector2(-828.5f, 336.0f) }, { "tc", new Vector2(-820.0f, 342.0f) }, { "tr", 12.0f }, { "lr", 36.0f }, { "pack", new StringName("skel_gate") }, { "night_only", false }, { "hp", 115.0f } }, new GDict { { "name", "Crypt Gate Scout" }, { "glb", "res://assets/mobs/Skeleton_Rogue.glb" }, { "eq_r", "res://assets/mobs/Skeleton_Crossbow.gltf" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.RANGED_BOW) }, { "pos", new Vector2(-811.5f, 337.0f) }, { "tc", new Vector2(-820.0f, 342.0f) }, { "tr", 12.0f }, { "lr", 36.0f }, { "pack", new StringName("skel_gate") }, { "night_only", false }, { "hp", 90.0f } }, new GDict { { "name", "Crypt Gate Minion" }, { "glb", "res://assets/mobs/Skeleton_Minion.glb" }, { "eq_r", "res://assets/mobs/Skeleton_Axe.gltf" }, { "eq_l", "" }, { "kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos", new Vector2(-820.0f, 345.0f) }, { "tc", new Vector2(-820.0f, 342.0f) }, { "tr", 12.0f }, { "lr", 36.0f }, { "pack", new StringName("skel_gate") }, { "night_only", false }, { "hp", 85.0f } } };
         List<GDict> skel_rooms = WorldLandmarks.skel_dungeon_rooms;
@@ -464,11 +471,14 @@ public partial class WorldEcosystem : Node3D
                 s_cfg["bmax"] = VDict(sm)["bmax"];
             }
             _spawn_actor(s_cfg);
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         }
-        _spawn_roadside_travelers();
+        await SpawnRoadsideTravelers(boot);
     }
 
-    public void _spawn_roadside_travelers()
+    public void _spawn_roadside_travelers() => SpawnRoadsideTravelers(null).GetAwaiter().GetResult();
+
+    private async Task SpawnRoadsideTravelers(DesktopWorldBoot boot)
     {
         GArray traveler_defs = new GArray { new GDict { { "name", "Wandering Peddler" }, { "glb", "res://assets/npcs/Rogue.glb" }, { "role", (int)(LivingActor.RoleKind.MERCHANT) }, { "pos", new Vector2(-55.0f, 82.0f) }, { "patrol", new GArray { new Vector2(-55.0f, 82.0f), new Vector2(-135.0f, 175.0f), new Vector2(-210.0f, 248.0f), new Vector2(-135.0f, 175.0f) } } }, new GDict { { "name", "Trail Pilgrim" }, { "glb", "res://assets/npcs/Mage.glb" }, { "role", (int)(LivingActor.RoleKind.ARTISAN) }, { "pos", new Vector2(88.0f, 74.0f) }, { "patrol", new GArray { new Vector2(88.0f, 74.0f), new Vector2(185.0f, 158.0f), new Vector2(285.0f, 300.0f), new Vector2(185.0f, 158.0f) } } }, new GDict { { "name", "Foothill Herbalist" }, { "glb", "res://assets/npcs/Barbarian.glb" }, { "role", (int)(LivingActor.RoleKind.ARTISAN) }, { "pos", new Vector2(78.0f, -64.0f) }, { "patrol", new GArray { new Vector2(78.0f, -64.0f), new Vector2(142.0f, -118.0f), new Vector2(198.0f, -160.0f), new Vector2(142.0f, -118.0f) } } }, new GDict { { "name", "Coastal Courier" }, { "glb", "res://assets/npcs/Knight.glb" }, { "role", (int)(LivingActor.RoleKind.MERCHANT) }, { "pos", new Vector2(560.0f, 2060.0f) }, { "patrol", new GArray { new Vector2(560.0f, 2060.0f), new Vector2(590.0f, 2140.0f), new Vector2(640.0f, 2320.0f), new Vector2(590.0f, 2140.0f) } } } };
         foreach (Variant _it2 in traveler_defs)
@@ -477,6 +487,7 @@ public partial class WorldEcosystem : Node3D
             List<Vector2> pts = new List<Vector2>();
             AssignList(pts, td["patrol"]);
             _spawn_actor(new GDict { { "name", str(td["name"]) }, { "category", "npc" }, { "glb", str(td["glb"]) }, { "scale", 1.24f }, { "faction", (int)(LivingActor.Faction.NEUTRAL) }, { "role", td["role"] }, { "attack_kind", (int)(LivingActor.AttackKind.MELEE) }, { "pos_xz", VVec2(td["pos"]) }, { "patrol", Variant.From(pts.ToArray()) }, { "hp", 120.0f }, { "walk_spd", 2.4f }, { "run_spd", 4.8f }, { "range", 2.0f }, { "aggro", 0.0f }, { "dmg", 0.0f }, { "cd", 1.5f }, { "hp_h", 3.0f }, { "rad", 0.75f } });
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         }
     }
 
@@ -518,28 +529,16 @@ public partial class WorldEcosystem : Node3D
             return null;
         }
         float s_val = (float)(DFloat(cfg, "scale", 1.0f));
-        bool is_small = false;
-        if (cfg.ContainsKey("target_height"))
+        if (!_model_y_bounds_cache.ContainsKey(model_path))
+            _model_y_bounds_cache[model_path] = _measure_local_y_bounds(model_root);
+        Vector2 bounds = VVec2(_model_y_bounds_cache[model_path]);
+        float rawHeight = bounds.Y - bounds.X;
+        if (cfg.ContainsKey("target_height") && rawHeight > .001f)
         {
-            float target_h = VFloat(cfg["target_height"]);
-            is_small = (target_h <= 0.75f);
-            Vector2 bounds = default;
-            if (_model_y_bounds_cache.ContainsKey(model_path))
-            {
-                bounds = VVec2(_model_y_bounds_cache[model_path]);
-            }
-            else
-            {
-                bounds = _measure_local_y_bounds(model_root);
-                _model_y_bounds_cache[model_path] = bounds;
-            }
-            float raw_h = (bounds.Y - bounds.X);
-            if ((raw_h > 0.001f))
-            {
-                s_val = (target_h / raw_h);
-                model_root.Position = model_root.Position with { Y = (-bounds.X * s_val) };
-            }
+            s_val = VFloat(cfg["target_height"]) / rawHeight;
+            model_root.Position = model_root.Position with { Y = -bounds.X * s_val };
         }
+        bool is_small = cfg.ContainsKey("target_height") && VFloat(cfg["target_height"]) <= .75f;
         model_root.Scale = (Vector3.One * s_val);
         List<MeshInstance3D> meshes = new List<MeshInstance3D>();
         _normalize_node_materials(model_root, meshes, (is_small ? 95.0f : 165.0f), (is_small ? 10.0f : 16.0f));
@@ -572,6 +571,7 @@ public partial class WorldEcosystem : Node3D
         actor.attack_kind = (LivingActor.AttackKind)VInt(DGet(cfg, "attack_kind", (int)LivingActor.AttackKind.MELEE));
         actor.is_night_raider = DBool(cfg, "night_only", false);
         Vector2 pxz = DVec2(cfg, "pos_xz", Vector2.Zero);
+        if (actor.faction == LivingActor.Faction.VILLAGE) pxz = nav_graph.MarketFooting(pxz);
         actor.home_xz = pxz;
         actor.territory_center = DVec2(cfg, "tc", pxz);
         actor.territory_radius = (float)(DFloat(cfg, "tr", 0.0f));
@@ -601,7 +601,7 @@ public partial class WorldEcosystem : Node3D
         actor.hp_bar_height = (float)(DFloat(cfg, "hp_h", 2.35f));
         actor.body_radius = (float)(DFloat(cfg, "rad", 0.55f));
         actor.is_small_critter = is_small;
-        if (is_small) actor.body_height = VFloat(cfg["target_height"]);
+        actor.body_height = rawHeight > .001f ? rawHeight * s_val : Mathf.Max(.15f, actor.hp_bar_height - .35f);
         actor.can_ride = is_small && actor.role == LivingActor.RoleKind.ANIMAL &&
             actor.faction == LivingActor.Faction.NEUTRAL && actor.territory_radius > 0f;
         if (cfg.ContainsKey("gait"))
@@ -765,6 +765,8 @@ public partial class WorldEcosystem : Node3D
         }
         actor.install_visuals(model_root, anim, meshes, muzzle);
         actor.model_path = next_path;
+        var extents = _measure_local_y_bounds(model_root);
+        if (extents.Y > extents.X) actor.body_height = (extents.Y - extents.X) * actor.visual_scale;
         return true;
     }
 
@@ -921,38 +923,34 @@ public partial class WorldEcosystem : Node3D
         {
             return null;
         }
-        Node3D mesh_node = _get_normalized_weapon(res_path);
-        if ((mesh_node == null))
-        {
+        // Instantiate from the imported scene rather than duplicating a detached,
+        // cached native Node. Per-mesh material normalization still shares resources.
+        Node3D equipment = InstantiateEquipment(res_path);
+        if (equipment == null)
             return null;
-        }
-        BoneAttachment3D ba = new BoneAttachment3D();
-        ba.BoneName = bone_name;
-        skel.AddChild(ba);
-        Node3D inst = (mesh_node.Duplicate() as Node3D);
-        ba.AddChild(inst);
-        return ba;
+        var attachment = new BoneAttachment3D { BoneName = bone_name };
+        skel.AddChild(attachment);
+        attachment.AddChild(equipment);
+        return attachment;
     }
 
-    public Node3D _get_normalized_weapon(string res_path)
+    private Node3D InstantiateEquipment(string path)
     {
-        if (_weapon_cache.ContainsKey(res_path))
+        if (!_equipmentScenes.TryGetValue(path, out PackedScene scene))
         {
-            return VObj<Node3D>(_weapon_cache[res_path]);
+            scene = GD.Load<PackedScene>(path);
+            if (scene == null)
+                return null;
+            _equipmentScenes[path] = scene;
         }
-        PackedScene ps = (GD.Load(res_path) as PackedScene);
-        if ((ps == null))
+        Node instance = scene.Instantiate();
+        if (instance is not Node3D equipment)
         {
+            instance.Free();
             return null;
         }
-        Node3D inst = (ps.Instantiate() as Node3D);
-        if ((inst != null))
-        {
-            List<MeshInstance3D> w_meshes = new List<MeshInstance3D>();
-            _normalize_node_materials(inst, w_meshes, 85.0f, 10.0f);
-            _weapon_cache[res_path] = inst;
-        }
-        return inst;
+        _normalize_node_materials(equipment, null, 85.0f, 10.0f);
+        return equipment;
     }
 
     public override void _Process(double _delta_d)
@@ -1022,7 +1020,7 @@ public partial class WorldEcosystem : Node3D
             }
             foreach (LivingActor act in actors)
             {
-                if (!is_instance_valid(act) || act.riding || !act.is_alive())
+                if (!is_instance_valid(act) || !act.is_alive() || act.riding)
                 {
                     continue;
                 }
@@ -1041,6 +1039,7 @@ public partial class WorldEcosystem : Node3D
             }
         }
         bool any_hp_bar = false;
+        if (_groundShadows) _nearCasters.Clear();
         foreach (LivingActor act in actors)
         {
             if (!(is_instance_valid(act)))
@@ -1098,12 +1097,15 @@ public partial class WorldEcosystem : Node3D
                 }
             }
             act.step_animation_lod(dt, d_sq, _frame_counter, act_hidden);
+            if (_groundShadows && d_sq < 625f && !act_hidden && !act.riding && act.is_alive())
+                _nearCasters.Add(act);
         }
         if ((_active_projectile_count > 0))
         {
             _step_projectiles(dt);
         }
         _update_hp_bars(cam_pos, cave_hidden, any_hp_bar);
+        if (_groundShadows && !cave_hidden) DrawGroundShadows(cam_pos);
     }
 
     public override void _PhysicsProcess(double _delta_d)
@@ -1127,9 +1129,7 @@ public partial class WorldEcosystem : Node3D
         }
         if ((!(cave_hidden) || in_extra_cave))
         {
-            _check_slime_body_slam();
-            _resolve_slime_actor_overlap(dt);
-            StepPassengerInteraction();
+            StepContacts(dt);
         }
         else
         {
@@ -1235,121 +1235,6 @@ public partial class WorldEcosystem : Node3D
         return push;
     }
 
-    public void _resolve_slime_actor_overlap(float dt)
-    {
-        if (((((player_slime == null) || !(is_instance_valid(player_slime))) || player_slime.is_dead) || (player_slime.motor == null)))
-        {
-            return;
-        }
-        Vector3 sl_pos = player_slime.GlobalPosition;
-        Vector2 sl_xz = new Vector2(sl_pos.X, sl_pos.Z);
-        float sl_rad = (0.92f * player_slime.slime_scale);
-        Vector2I @base = _cell_of(sl_xz);
-        Vector2 slime_push_xz = Vector2.Zero;
-        for (int dx = -1; dx <= 1; dx++)
-        {
-            for (int dz = -1; dz <= 1; dz++)
-            {
-                if (!_spatialGrid.TryGetValue(PackCell(@base.X + dx, @base.Y + dz), out List<LivingActor> bucket) || bucket.Count == 0)
-                {
-                    continue;
-                }
-                for (int i = 0; i < bucket.Count; i++)
-                {
-                    LivingActor act = bucket[i];
-                    if (!is_instance_valid(act) || act.riding || !act.is_alive())
-                    {
-                        continue;
-                    }
-                    if ((absf(((act.GlobalPosition.Y + 0.8f) - sl_pos.Y)) > (2.4f * player_slime.slime_scale)))
-                    {
-                        continue;
-                    }
-                    Vector2 axz = new Vector2(act.GlobalPosition.X, act.GlobalPosition.Z);
-                    Vector2 dvec = (axz - sl_xz);
-                    float min_d = (sl_rad + act.body_radius);
-                    float dsq = dvec.LengthSquared();
-                    if ((dsq < (min_d * min_d)))
-                    {
-                        float dist = ((dsq > 0.0004f) ? sqrt(dsq) : 0.02f);
-                        Vector2 n_xz = ((dsq > 0.0004f) ? (dvec / dist) : new Vector2(1.0f, 0.0f));
-                        float pen_ratio = clampf((((min_d - dist)) / maxf(min_d, 0.1f)), 0.0f, 1.0f);
-                        act.knockback_xz = ((act.knockback_xz + (n_xz * (((14.0f * pen_ratio) * dt))))).LimitLength(12.0f);
-                        slime_push_xz -= (n_xz * ((5.5f * pen_ratio)));
-                    }
-                }
-            }
-        }
-        if ((slime_push_xz.LengthSquared() > 0.0001f))
-        {
-            Vector2 clamped_push = slime_push_xz.LimitLength(4.0f);
-            player_slime.motor.velocity = player_slime.motor.velocity with { X = player_slime.motor.velocity.X + (((clamped_push.X * dt) * 8.0f)) };
-            player_slime.motor.velocity = player_slime.motor.velocity with { Z = player_slime.motor.velocity.Z + (((clamped_push.Y * dt) * 8.0f)) };
-        }
-    }
-
-    public void _check_slime_body_slam()
-    {
-        if (((((player_slime == null) || !(is_instance_valid(player_slime))) || player_slime.is_dead) || (player_slime.motor == null)))
-        {
-            return;
-        }
-        Vector3 sl_pos = player_slime.GlobalPosition;
-        Vector2 sl_xz = new Vector2(sl_pos.X, sl_pos.Z);
-        Vector3 sl_vel = player_slime.motor.velocity;
-        float horiz_spd = new Vector2(sl_vel.X, sl_vel.Z).Length();
-        float vert_spd = player_slime.motor.vertical_vel;
-        bool is_slamming = (((horiz_spd > 5.8f)) || ((vert_spd < -3.2f)));
-        if (!(is_slamming))
-        {
-            return;
-        }
-        float slam_rad = (1.45f * player_slime.slime_scale);
-        Vector2I @base = _cell_of(sl_xz);
-        for (int dx = -1; dx <= 1; dx++)
-        {
-            for (int dz = -1; dz <= 1; dz++)
-            {
-                if (!_spatialGrid.TryGetValue(PackCell(@base.X + dx, @base.Y + dz), out List<LivingActor> bucket) || bucket.Count == 0)
-                {
-                    continue;
-                }
-                for (int i = 0; i < bucket.Count; i++)
-                {
-                    LivingActor act = bucket[i];
-                    if (!is_instance_valid(act) || act.riding || !act.is_alive() || act._slam_grace > 0f)
-                    {
-                        continue;
-                    }
-                    if ((absf(((act.GlobalPosition.Y + 0.8f) - sl_pos.Y)) > (2.6f * player_slime.slime_scale)))
-                    {
-                        continue;
-                    }
-                    Vector2 axz = new Vector2(act.GlobalPosition.X, act.GlobalPosition.Z);
-                    float reach = (slam_rad + act.body_radius);
-                    if ((sl_xz.DistanceSquaredTo(axz) <= (reach * reach)))
-                    {
-                        act._slam_grace = 0.55f;
-                        Vector2 push_dir = ((sl_xz.DistanceSquaredTo(axz) > 0.001f) ? ((axz - sl_xz)).Normalized() : new Vector2(1.0f, 0.0f));
-                        float dmg = ((((22.0f + (horiz_spd * 2.4f)) + (maxf(-vert_spd, 0.0f) * 1.8f))) * player_slime.slime_scale);
-                        act.vertical_vel = clampf(maxf(act.vertical_vel, 4.4f), -30.0f, 14.0f);
-                        act.apply_damage(dmg, (push_dir * 8.5f), player_slime, true);
-                        if ((act.faction == LivingActor.Faction.VILLAGE))
-                        {
-                            provoke_village(32.0f);
-                        }
-                        if ((_slime_bounce_cd <= 0.0f))
-                        {
-                            _slime_bounce_cd = 0.28f;
-                            player_slime.motor.vertical_vel = clampf(maxf(player_slime.motor.vertical_vel, 4.6f), -24.0f, 14.0f);
-                            player_slime.trigger_poke(new Vector3(0.0f, -0.3f, 0.0f), new Vector3((-push_dir.X * 0.4f), -0.6f, (-push_dir.Y * 0.4f)));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     public void provoke_village(float duration = 32.0f)
     {
         _village_provoked_timer = maxf(_village_provoked_timer, duration);
@@ -1377,6 +1262,8 @@ public partial class WorldEcosystem : Node3D
     public void clear_all_slime_aggro()
     {
         EndContactSession();
+        if (!IsInstanceValid(_contactHud)) _contactHud = GetTree().GetFirstNodeInGroup("hud") as SlimeHud;
+        _contactHud?.ClearPriorLocationHint();
         _village_provoked_timer = 0.0f;
         _groupProvokedTimers.Clear();
         foreach (LivingActor act in actors)
@@ -1409,15 +1296,16 @@ public partial class WorldEcosystem : Node3D
 
     public void _on_slime_defeated_actor(LivingActor act)
     {
-        if ((((player_slime != null) && is_instance_valid(player_slime)) && !(player_slime.is_dead)))
-        {
-            player_slime.add_volume(0.45f);
-            Node hud = GetTree().GetFirstNodeInGroup("hud");
-            if (((hud != null) && hud.HasMethod("show_toast")))
-            {
-                hud.Call("show_toast", Format("Defeated %s (+Mass)", act.display_name), new Color(0.56f, 0.98f, 0.68f), 2.2f);
-            }
-        }
+        if (!is_instance_valid(player_slime) || player_slime.is_dead || !is_instance_valid(act) ||
+            act.ai_state != LivingActor.AIState.DEAD || act.faction == LivingActor.Faction.VILLAGE ||
+            (act.faction != LivingActor.Faction.HOSTILE && act.role != LivingActor.RoleKind.ANIMAL) ||
+            !act.AbsorbDefeated(player_slime)) return;
+        // Preserve the original single payout. Only a defeated, eligible actor
+        // can animate into the gel; a friendly ride never awards mass.
+        const float mass = .45f;
+        player_slime.Swallow(act.GlobalPosition, mass / maxf(.001f, player_slime.get_volume()));
+        player_slime.add_volume(mass);
+        GetTree().CallGroup("hud", "show_toast", "Absorbed " + act.display_name, new Color("c3ebbc"), 1.8f);
     }
 
     public void spawn_projectile(LivingActor shooter, Vector3 origin, Vector3 dir, bool is_spell, float dmg)

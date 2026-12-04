@@ -55,89 +55,126 @@ internal static class TerritoryPlacement
         return node;
     }
 
-    private static StandardMaterial3D Mat(Color color) => new() { AlbedoColor = color, Roughness = 1f };
-    private static readonly StandardMaterial3D Wood = Mat(new Color("503a29"));
-    private static readonly StandardMaterial3D Board = Mat(new Color("4f3a2a"));
-    private static readonly StandardMaterial3D Rim = Mat(new Color("b58149"));
-
     internal static void PutSign(Node3D pocket, TerrainScene terrain, Vector2 at, Vector2 facing,
         string label, Color accent)
     {
-        Vector2 outward = (facing - at).Normalized();
+        var dir = (facing - at).Normalized();
         var sign = new Node3D { Name = "TrailSign", Position = Ground(terrain, at) };
-        sign.Rotation = new(0, Mathf.Atan2(outward.X, outward.Y), 0);
+        sign.Rotation = new(0, Mathf.Atan2(dir.X, dir.Y), 0);
         pocket.AddChild(sign);
-        Box(sign, "Posts", Wood, new(.17f, 1.48f, .19f), new(0, .48f, 0));
-        float width = Mathf.Max(1.8f, .165f * label.Length + .18f);
-        Box(sign, "OuterBoard", Rim, new(width, .54f, .13f), new(0, 1.24f, 0));
-        Box(sign, "InkBoard", Board, new(width - .14f, .43f, .035f), new(0, 1.24f, .075f));
-        var tag = new Label3D
-        {
-            Name = "Engraving", Text = label, FontSize = 53, PixelSize = .0049f, Modulate = accent,
-            OutlineSize = 0, Position = new(0, 1.24f, .108f), AlphaCut = Label3D.AlphaCutMode.Discard,
-            VisibilityRangeEnd = 45, VisibilityRangeEndMargin = 5,
-        };
-        sign.AddChild(tag);
-    }
+        var paint = new FieldCraft();
+        Color bark=new("573528"), edge=new("ac6f43"), face=new("5a321f"), trim=new("eaac5b");
+        var font = GD.Load<Font>("res://assets/fonts/FredokaOne-Regular.ttf");
+        const int em=64;
+        const float pixel=.0044f;
+        float w = .26f + font.GetStringSize(label,HorizontalAlignment.Left,-1,em).X * pixel * .5f;
+        paint.Branch(new(-.09f,-.18f,-.12f),new(.04f,1.58f,-.13f),.134f,.081f,bark,edge,7);
+        paint.Branch(new(0,.72f,-.12f),new(-w*.71f,1.23f,-.09f),.067f,.038f,bark,edge);
+        paint.Fans(new(-.125f,-.04f,0),.46f,1.45f,new("387239"),new("b3c83f"));
+        paint.Fans(new(.14f,0,.05f),.33f,.13f,new("235135"),new("789337"));
 
-    private static void Box(Node3D parent, string name, Material mat, Vector3 size, Vector3 at)
-    {
-        parent.AddChild(new MeshInstance3D
+        // Split oak, with the pale sapwood showing through at the bevel.
+        // Measure the text rather than stretching a frame to its character count.
+        Vector2[] outline = {
+            new(-w,-.22f),new(-w+.07f,-.327f),new(-.52f*w,-.30f),new(.64f*w,-.327f),
+            new(w-.03f,-.26f),new(w+.055f,-.055f),new(w-.14f,-.014f),new(w,.014f),
+            new(w+.068f,.249f),new(w-.13f,.32f),new(-w*.49f,.292f),new(-w+.03f,.327f),
+            new(-w-.068f,.087f),new(-w+.125f,.05f),new(-w-.034f,.032f)
+        };
+        var center = new Vector3(0,1.235f,0);
+        Vector3 Relief(Vector2 a, float z, float trimWidth = 0) =>
+            center + new Vector3(a.X*(1-trimWidth/w),a.Y*(1-trimWidth/.31f),z);
+        for (int i=0;i<outline.Length;i++)
         {
-            Name = name, Mesh = new BoxMesh { Size = size }, MaterialOverride = mat, Position = at,
-            VisibilityRangeEnd = 85f, VisibilityRangeEndMargin = 10f,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            Vector2 a = outline[i], b = outline[(i+1)%outline.Length];
+            var p = Relief(a,.061f);
+            var q = Relief(b,.061f);
+            var x = Relief(a,.087f,.039f);
+            var y = Relief(b,.087f,.039f);
+            paint.Triangle(center + Vector3.Back*.087f,y,x,face,face.Lightened(.024f),face);
+            paint.Quad(p,x,y,q,edge,trim);
+            paint.Quad(p,Relief(a,-.065f),Relief(b,-.065f),q,edge,bark);
+            paint.Triangle(center + Vector3.Forward*.065f,Relief(a,-.065f),Relief(b,-.065f),bark,bark,bark);
+        }
+        foreach(float s in new[]{-1f,1f})
+        {
+            var pin = center + new Vector3(s*(w-.163f),-.108f,.086f);
+            paint.Branch(pin,pin+Vector3.Back*.025f,.033f,.03f,bark,new("c9ac6a"),6);
+        }
+        sign.AddChild(new MeshInstance3D
+        {
+            Name="SplitOak", Mesh=paint.Bake(), VisibilityRangeEnd=78f, VisibilityRangeEndMargin=7f,
+            CastShadow=GeometryInstance3D.ShadowCastingSetting.Off
+        });
+        sign.AddChild(new Label3D
+        {
+            Name = "Engraving", Text = label, Font = font, FontSize = em, PixelSize = pixel, Modulate = accent,
+            OutlineSize = 0, Position = new(0, 1.236f, .102f), AlphaCut = Label3D.AlphaCutMode.Discard,
+            VisibilityRangeEnd = 43, VisibilityRangeEndMargin = 4,
         });
     }
 
+    // A deer leaves a staggered two-toed impression, not a row of stones.
+    // Keep the waymarks on one broken shoulder of the other walking routes.
     internal static void PebbleRoute(Node3D node, TerrainScene terrain, Vector2[] points, Color ink,
-        bool hoofprints)
+                                    bool hoofprints)
     {
-        List<Transform3D> instances = new(points.Length * 3);
-        for (int i = 0; i < points.Length - 1; i++)
+        FieldCraft brush = null;
+        int step=0;
+        for (int i=1;i<points.Length;i++)
         {
-            Vector2 fwd = (points[i + 1] - points[i]).Normalized();
-            Vector2 right = new(-fwd.Y, fwd.X);
-            float len = points[i].DistanceTo(points[i + 1]);
-            for (float along = 2.2f; along < len - .6f; along += hoofprints ? 3.1f : 5.9f)
+            var d=points[i]-points[i-1];
+            var f=d.Normalized();
+            var r=new Vector2(-f.Y,f.X);
+            float end=d.Length()-.28f;
+            for (float along=hoofprints?.56f:1.65f;along<end;
+                 along+=hoofprints ? 1.28f + .13f*Mathf.Cos(2.1f*step) : 5.05f + .8f*Mathf.Cos(step))
             {
-                var spot = points[i] + fwd * along;
-                int pair = hoofprints ? 2 : 1;
-                for (int j = 0; j < pair; j++)
+                int n=step++;
+                float drift=Mathf.Sin(.91f*n);
+                float stagger=hoofprints ? ((n%2==0?-.19f:.19f)+drift*.1f) : .83f+.11f*drift;
+                var p=points[i-1]+f*along+r*stagger;
+                var sample=terrain.sample_surface_exact(p.X,p.Y);
+                if(sample.Y<.82f || sample.W<=.12f || terrain.is_point_in_cave_cutout(p.X,p.Y)) continue;
+                var up=new Vector3(sample.X,sample.Y,sample.Z).Normalized();
+                Vector3 origin=new(p.X,sample.W+.046f,p.Y);
+                var forward=FieldCraft.Flat(f.Rotated(.14f*drift)).Slide(up).Normalized();
+                var right=up.Cross(forward).Normalized();
+                brush??=new FieldCraft(origin);
+                if(hoofprints)
                 {
-                    Vector2 p = spot + right * (j == 0 ? -.15f : .15f);
-                    var surface = terrain.sample_surface_exact(p.X, p.Y);
-                    if (surface.Y < .82f || surface.W <= .12f || terrain.is_point_in_cave_cutout(p.X, p.Y))
-                        continue;
-                    var up = new Vector3(surface.X, surface.Y, surface.Z);
-                    var front = new Vector3(fwd.X, 0, fwd.Y).Slide(up).Normalized();
-                    var basis = new Basis(up.Cross(front).Normalized(), up, front);
-                    Vector3 size = hoofprints ? new Vector3(.17f, .055f, .27f) : new Vector3(.24f, .06f, .32f);
-                    instances.Add(new Transform3D(basis.ScaledLocal(size),
-                        new Vector3(p.X, surface.W + .025f, p.Y)));
+                    Color mud=ink.Lerp(new Color("563725"),.79f), edge=ink.Darkened(.25f);
+                    for(int toe=-1;toe<=1;toe+=2)
+                    {
+                        var side=right*toe;
+                        Vector3 center=origin+side*.067f;
+                        var tip=origin+forward*.151f+side*.026f;
+                        var outer=origin+forward*.044f+side*.118f;
+                        var heel=origin-forward*.098f+side*.103f;
+                        var inner=origin-forward*.111f+side*.024f;
+                        brush.Triangle(tip,outer,center,mud,edge,mud);
+                        brush.Triangle(outer,heel,center,edge,edge,mud);
+                        brush.Triangle(heel,inner,center,edge,mud,mud);
+                        brush.Triangle(inner,tip,center,mud,mud,mud);
+                    }
+                }
+                else
+                {
+                    int count=n%3==1 ? 3 : 2;
+                    for(int j=0;j<count;j++)
+                    {
+                        Vector3 v=origin+forward*(j*.23f)+right*((j%2)*.175f);
+                        float radius=(j==0?.197f:.092f)*(1+.16f*drift);
+                        var slate=ink.Lerp(new Color("6e6857"),.57f+.14f*j);
+                        var top=v+up*.048f;
+                        Vector3 Point(float angle) => v+radius*(right*Mathf.Cos(angle)+forward*Mathf.Sin(angle)*.68f)-up*.046f;
+                        for(int k=0;k<5;k++)
+                            brush.Triangle(Point(k*Mathf.Tau/5+n),Point((k+1)*Mathf.Tau/5+n),top,slate,slate,slate.Lightened(.09f));
+                    }
                 }
             }
         }
-        if (instances.Count == 0)
-            return;
-        var mesh = new CylinderMesh
-        {
-            Height = 1, TopRadius = .43f, BottomRadius = .5f, RadialSegments = hoofprints ? 7 : 5,
-            Rings = 1, Material = Mat(ink),
-        };
-        var batch = new MultiMesh
-        {
-            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D, Mesh = mesh,
-            InstanceCount = instances.Count,
-        };
-        for (int i = 0; i < instances.Count; i++)
-            batch.SetInstanceTransform(i, instances[i]);
-        node.AddChild(new MultiMeshInstance3D
-        {
-            Name = hoofprints ? "HoofprintTrail" : "StoneWaymarks", Multimesh = batch,
-            VisibilityRangeEnd = 72, VisibilityRangeEndMargin = 10,
-            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-        });
+        brush?.Place(node,hoofprints?"HoofprintTrail":"StoneWaymarks",56);
     }
 
     internal static void Discover(WorldEcosystem world, Node3D pocket, TerrainScene terrain, Vector2 p,
@@ -166,54 +203,6 @@ internal static class TerritoryPlacement
     internal static void WalkRoute(Node3D pocket,string key,params Vector2[] waypoints) =>
         pocket.SetMeta("territory_walk_"+key,Variant.From(waypoints));
 
-    internal static void GroomTrail(TerrainScene terrain, Vector2[] path,float width,Vector2 openCenter=default,float openRadius=0)
-    {
-        if (path.Length<2)
-            return;
-        float fringe=2.0f;
-        Vector2 lo=path[0],hi=path[0];
-        foreach (var p in path) { lo=lo.Min(p); hi=hi.Max(p); }
-        lo-=Vector2.One*(width+fringe);
-        hi+=Vector2.One*(width+fringe);
-        if (openRadius>0) { lo=lo.Min(openCenter-Vector2.One*(openRadius+fringe)); hi=hi.Max(openCenter+Vector2.One*(openRadius+fringe)); }
-        void Trim(Node node)
-        {
-            if (node is not MultiMeshInstance3D chunk || chunk.Multimesh is not MultiMesh mm || mm.InstanceCount==0)
-                return;
-            Aabb aabb=chunk.CustomAabb;
-            var p0=chunk.Position+aabb.Position;
-            var p1=p0+aabb.Size;
-            if(p0.X>hi.X || p1.X<lo.X || p0.Z>hi.Y || p1.Z<lo.Y)
-                return;
-            float[] buf=mm.Buffer;
-            int stride=12+(mm.UseColors?4:0)+(mm.UseCustomData?4:0);
-            if(buf.Length!=mm.InstanceCount*stride) return;
-            bool changed=false;
-            for(int i=0;i<buf.Length;i+=stride)
-            {
-                Vector2 p=new(chunk.Position.X+buf[i+3],chunk.Position.Z+buf[i+11]);
-                float d=openRadius>0 ? p.DistanceTo(openCenter)-openRadius : 1e6f;
-                for(int j=1;j<path.Length;j++)
-                {
-                    Vector2 a=path[j-1], ab=path[j]-a;
-                    float u=Mathf.Clamp((p-a).Dot(ab)/Mathf.Max(.001f,ab.LengthSquared()),0f,1f);
-                    d=Mathf.Min(d,p.DistanceTo(a+ab*u)-width);
-                }
-                if(d>=fringe) continue;
-                float h=Mathf.Lerp(.09f,1f,Mathf.SmoothStep(0,fringe,d));
-                buf[i+1]*=h;buf[i+5]*=h;buf[i+9]*=h;changed=true;
-            }
-            if(changed)mm.Buffer=buf;
-        }
-        foreach(string name in new[]{"Grass","GrassWispy"})
-        {
-            if(terrain.GetNodeOrNull<Node3D>(name) is not Node3D holder)
-                continue;
-            foreach(Node ch in holder.GetChildren())Trim(ch);
-            holder.ChildEnteredTree+=Trim;
-        }
-    }
-
     internal static void DirtRibbon(Node3D parent,TerrainScene t,Vector2[] points,float width,Color earth)
     {
         if (points.Length<2) return;
@@ -225,18 +214,22 @@ internal static class TerritoryPlacement
             for(int j=0;j<n;j++)rows.Add(points[k].Lerp(points[k+1],(float)j/n));
         }
         rows.Add(points[^1]);
-        float[] offsets={-1f,-.63f,.63f,1f};
+        earth=earth.SrgbToLinear().Lerp(earth,.32f);
+        float[] offsets={-1f,-.57f,.57f,1f};
         Vector3 Point(int row,int side)
         {
             Vector2 f=rows[Math.Min(row+1,rows.Count-1)]-rows[Math.Max(row-1,0)];
             Vector2 right=new(-f.Y,f.X);
-            Vector2 p=rows[row]+right.Normalized()*offsets[side]*width;
+            float drift=.08f*Mathf.Sin(.68f*row)+.035f*Mathf.Sin(.29f*row);
+            float flare=1f+.085f*Mathf.Cos(.77f*row+side)+.057f*Mathf.Sin(1.43f*row);
+            Vector2 p=rows[row]+right.Normalized()*(drift+offsets[side]*width*flare);
             return Ground(t,p,.025f+side*.0009f);
         }
         void V(int row,int side)
         {
             float alpha=(side==0||side==3)?.035f:.89f;
-            if(row==0||row==rows.Count-1)alpha*=.16f;
+            float tip=Math.Min(row,rows.Count-1-row);
+            alpha*=.04f+.96f*Mathf.SmoothStep(0f,3f,tip);
             float light=.96f+.04f*Mathf.Sin(row*.6f+side*2.2f);
             st.SetColor(new Color(earth.R*light,earth.G*light,earth.B*light,alpha));
             st.SetNormal(Vector3.Up);

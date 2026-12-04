@@ -68,12 +68,10 @@ public partial class WorldTimeWeather : Node
             _world_env = (parent.GetNodeOrNull("WorldEnvironment") as WorldEnvironment);
             _terrain = parent.GetNodeOrNull("TerrainScene");
         }
+        // The world clock owns time. A legacy menu preference must not freeze a new run.
         _settings = GetNodeOrNull("/root/SettingsManager");
         if ((_settings != null))
         {
-            bool night_pref = VBool(((SlimeSettings)_settings).get_value("gameplay", "night_mode", false));
-            string saved_mode = str(((SlimeSettings)_settings).get_value("gameplay", "time_mode", (night_pref ? "night" : "dynamic")));
-            set_time_mode(saved_mode);
             if (_settings.HasSignal("settings_changed"))
             {
                 _settings.Connect("settings_changed", new Callable(this, "_on_settings_changed"));
@@ -99,15 +97,7 @@ public partial class WorldTimeWeather : Node
 
     public void _on_settings_changed(string _category, string key, Variant value)
     {
-        if ((key == "night_mode"))
-        {
-            set_time_mode((VBool(value) ? "night" : "dynamic"));
-        }
-        else if ((key == "time_mode"))
-        {
-            set_time_mode(str(value));
-        }
-        else if ((key == "quality_preset"))
+        if ((key == "quality_preset"))
         {
             _update_rain_quality_budget();
         }
@@ -216,19 +206,11 @@ public partial class WorldTimeWeather : Node
 
     public override void _UnhandledInput(InputEvent @event)
     {
-        if ((((@event is InputEventKey) && ((InputEventKey)@event).IsPressed()) && !(((InputEventKey)@event).IsEcho())))
-        {
-            InputEventKey k = (((InputEventKey)@event) as InputEventKey);
-            if ((k.Keycode == Key.T))
-            {
-                set_time_of_day((time_of_day + 0.125f));
-            }
-            else if ((k.Keycode == Key.Y))
-            {
-                int next_w = ((((int)(weather_state) + 1)) % 4);
-                set_weather_state(next_w, 90.0f);
-            }
-        }
+        if (@event is not InputEventKey { Pressed: true, Echo: false } key ||
+            key.Keycode is not (Key.T or Key.Y)) return;
+        if (GetParent()?.GetNodeOrNull<Slime>("Slime")?.dev_mode != true) return;
+        if (key.Keycode == Key.T) set_time_of_day(time_of_day + 0.125f);
+        else set_weather_state(((int)weather_state + 1) % 4, 90.0f);
     }
 
     public override void _Process(double _delta_d)
@@ -390,7 +372,9 @@ public partial class WorldTimeWeather : Node
         RenderingServer.GlobalShaderParameterSet(new StringName("u_weather_wetness"), weather_wetness);
         RenderingServer.GlobalShaderParameterSet(new StringName("u_wind_strength"), wind_strength);
         float sun_angle = (((time_of_day - 0.25f)) * TAU);
-        Vector3 sun_vec = new Vector3(cos(sun_angle), sin(sun_angle), 0.34f).Normalized();
+        // A slanted solar path keeps eaves and characters legible at noon.
+        // world_sky.gdshader uses the same inclination for disk and clouds.
+        Vector3 sun_vec = new Vector3(cos(sun_angle), sin(sun_angle), -0.52f).Normalized();
         float day_w = smoothstep(-0.08f, 0.22f, sun_vec.Y);
         float twilight = (smoothstep(-0.22f, -0.02f, sun_vec.Y) * ((1.0f - smoothstep(0.04f, 0.28f, sun_vec.Y))));
         is_night = (sun_vec.Y < -0.01f);
@@ -406,7 +390,7 @@ public partial class WorldTimeWeather : Node
         float h_scale = sqrt(maxf((1.0f - (safe_y * safe_y)), 0.01f));
         Vector3 light_from = new Vector3((horiz.X * h_scale), safe_y, (horiz.Y * h_scale)).Normalized();
         float overcast = weather_wetness;
-        float sun_peak = lerpf(1.38f, 0.62f, (overcast * 0.85f));
+        float sun_peak = lerpf(1.30f, 0.62f, (overcast * 0.85f));
         float moon_peak = lerpf(0.32f, 0.16f, (overcast * 0.85f));
         float sun_fade = clampf((((sun_vec.Y + 0.02f)) / 0.14f), 0.0f, 1.0f);
         float moon_fade = clampf((((-sun_vec.Y + 0.02f)) / 0.14f), 0.0f, 1.0f);
@@ -422,16 +406,18 @@ public partial class WorldTimeWeather : Node
             Basis target_basis = new Transform3D().LookingAt(-light_from, Vector3.Up).Basis;
             _sun.GlobalTransform = new Transform3D(target_basis, _sun.GlobalPosition);
             _sun.LightColor = dir_col;
-            _sun.ShadowOpacity = lerpf(0.56f, lerpf(0.84f, 0.45f, overcast), day_w);
+            _sun.ShadowOpacity = lerpf(0.56f, lerpf(0.81f, 0.43f, overcast), day_w);
         }
         Color night_amb = new Color(0.14f, 0.21f, 0.42f);
         Color dawn_amb = new Color(0.82f, 0.62f, 0.56f);
         Color day_amb = new Color(0.76f, 0.85f, 0.98f);
         Color amb_col = night_amb.Lerp(day_amb, day_w).Lerp(dawn_amb, (twilight * 0.72f));
         amb_col = amb_col.Lerp(new Color(0.46f, 0.52f, 0.60f), (overcast * 0.65f));
-        float amb_energy = (lerpf(0.28f, 0.56f, day_w) * lerpf(1.0f, 0.84f, (overcast * 0.5f)));
-        float sky_contrib = lerpf(0.30f, 0.58f, day_w);
-        float exposure = lerpf(0.96f, 1.06f, day_w);
+        // Keep blue skylight in shadow. A cloud deck softens direct light
+        // but scatters more light under the canopy, not less.
+        float amb_energy = lerpf(.28f,lerpf(.435f,.51f,overcast),day_w);
+        float sky_contrib = lerpf(0.30f, 0.47f, day_w);
+        float exposure = lerpf(0.96f, 1.0f, day_w);
         Color rain_fog_col = night_amb.Lerp(new Color(0.58f, 0.66f, 0.74f), day_w);
         float rain_fog_density = (0.0022f * rain_intensity);
         if (((_cave_atm != null) && _cave_atm.HasMethod("set_outdoor_baseline")))
