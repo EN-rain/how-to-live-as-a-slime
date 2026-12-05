@@ -1,6 +1,8 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_lambert_wrap, specular_schlick_ggx;
 
+#include "res://shaders/sluice_stone.gdshaderinc"
+uniform bool sluice_floor = false;
 uniform sampler2D rock_texture : source_color, filter_linear_mipmap, repeat_enable;
 uniform sampler2D floor_texture : source_color, filter_linear_mipmap, repeat_enable;
 uniform vec3 rock_warm_tint : source_color = vec3(0.84, 0.77, 0.67);
@@ -246,6 +248,14 @@ void fragment() {
 		}
 	}
 
+	if (sluice_floor && upness > .48) {
+		float weight = sluice_mask(v_world_pos) * smoothstep(.48,.72,upness);
+		if (weight > .001) {
+			vec3 rock_n = NORMAL;
+			sluice_finish(v_world_pos,VERTEX,rock_texture,floor_texture,weight,final_albedo,rock_n,final_rough);
+			NORMAL = rock_n;
+		}
+	}
 	ALBEDO = final_albedo;
 	EMISSION = final_emission;
 	AO = final_ao;

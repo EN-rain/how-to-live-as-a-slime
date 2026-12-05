@@ -27,7 +27,7 @@ internal static class WildlifeTerritories
         Vector2[] route={start,new(-46,63),before,center,after,new(-42,81),rejoin};
         var pocket = TerritoryPlacement.Pocket(root, t, "MeadowBurrows", center, start, 14f);
         TerritoryPlacement.PutSign(pocket, t, new(-51.4f, 59.2f), start, "Meadow burrows", Ink);
-        TerritoryPlacement.GroomTrail(t,route,1.0f,center,6.9f);
+        t.AddFootpath(route,1.0f,center,6.9f);
         TerritoryPlacement.DirtRibbon(pocket,t,route,.86f,new Color("b79e73"));
         TerritoryPlacement.PebbleRoute(pocket,t,route,new Color("cfb081"),hoofprints:true);
         WildlifeScenery.Burrow(pocket,t,center,axis);
@@ -115,10 +115,11 @@ internal static class WildlifeTerritories
         var pocket = TerritoryPlacement.Pocket(root, t, "HowlcrestBorder", center, approach, 18f);
         Vector2[] danger={approach,new(293,-150),new(299,-153),new(304,-157)};
         Vector2[] bypass={approach,new(281,-146),new(274,-151),new(266,-155),new(262,-162)};
-        TerritoryPlacement.PutSign(pocket,t,new(290.6f,-148.6f),approach,"Wolves: upper ridge",WolfInk);
-        TerritoryPlacement.PutSign(pocket,t,new(284.8f,-144.45f),approach,"Quiet bypass",Ink);
-        TerritoryPlacement.GroomTrail(t,danger,1.20f,center,4.8f);
-        TerritoryPlacement.GroomTrail(t,bypass,.92f);
+        TerritoryPlacement.PutSign(pocket,t,new(289.73f,-150.39f),approach,"Wolf ridge",WolfInk);
+        TerritoryPlacement.PutSign(pocket,t,new(283.2f,-143.64f),approach,"Quiet path",Ink);
+        WildlifeScenery.Ridge(pocket,t,approach,danger[1]);
+        t.AddFootpath(danger,1.51f,center,4.8f);
+        t.AddFootpath(bypass,.92f);
         TerritoryPlacement.DirtRibbon(pocket,t,danger,.97f,new Color("ae8b61"));
         TerritoryPlacement.DirtRibbon(pocket,t,bypass,1.02f,new Color("b8a485"));
         TerritoryPlacement.PebbleRoute(pocket,t,danger,new Color("b98963"),hoofprints:false);
