@@ -97,6 +97,13 @@ public partial class SlimeProps : Node3D
     public static readonly StringName SN_BLOB_COUNT = new StringName("uBlobCount");
     public static readonly StringName SN_BLOB_POS = new StringName("uBlobPos");
     public static readonly StringName SN_BLOB_SCALE = new StringName("uBlobScale");
+    private static readonly StringName SN_PRESS_AMT = new StringName("uPressAmt");
+    private static readonly StringName SN_SOLID_DIRTY = new StringName("_solid_dirty");
+    private static readonly StringName SN_ACTIVE_SOLID_COUNT = new StringName("uActiveSolidCount");
+    private static readonly StringName SN_SOLID_POS = new StringName("uSolidPos");
+    private static readonly StringName SN_SOLID_PARAM = new StringName("uSolidParam");
+    private static readonly StringName SN_SOLID_HALF = new StringName("uSolidHalf");
+    private static readonly StringName SN_SOLID_DIR = new StringName("uSolidDir");
 
     public partial class PropData : RefCounted
     {
@@ -385,232 +392,218 @@ public partial class SlimeProps : Node3D
         _update_floor_shadows();
     }
 
+    private struct SeparationBody
+    {
+        internal Slime Slime;
+        internal Vector2 Xz;
+        internal float Bottom, Top, Reach, Mass;
+    }
+
+    // This is per ecosystem, only used synchronously within step(). Grow with actual active
+    // clone count, keep no references to bodies afterwards, and reuse all working storage.
+    private readonly List<SeparationBody> _separationBodies = new(8);
+    private readonly List<(int Left, int Right)> _separationPairs = new(16);
+    private Vector2[] _separationPushes = new Vector2[8];
+    private Vector2[] _separationDenied = new Vector2[8];
+    private static readonly Comparison<SeparationBody> CompareSeparationX =
+        (a, b) => a.Xz.X < b.Xz.X ? -1 : (b.Xz.X < a.Xz.X ? 1 : 0);
+
     public void _separate_slimes()
     {
-        if (!(tuning.use_analytic_slime_collision))
+        if (registered_slimes.Count < 2)
+            return;
+        if (!tuning.use_analytic_slime_collision)
         {
             _separate_slimes_legacy();
             return;
         }
-        GArray bodies = new GArray();
-        foreach (Slime s in registered_slimes)
+        try
         {
-            if (((!(is_instance_valid(s)) || s.is_merging) || (s.model == null)))
-            {
-                continue;
-            }
-            Vector3 foot = (s.GlobalPosition + new Vector3(0.0f, (-s.model.rest_half_height * s.model.scale), 0.0f));
-            bodies.Add(new GDict { { "slime", s }, { "xz", new Vector2(s.GlobalPosition.X, s.GlobalPosition.Z) }, { "bottom", foot.Y }, { "top", (foot.Y + s.model.full_height) }, { "reach", (s.model.rest_max_radius * s.model.scale) }, { "mass", (s.get_volume() * (((s.role == Slime.Role.PLAYER) ? 2.0f : 1.0f))) } });
-        }
-        if ((bodies.Count < 2))
-        {
-            return;
-        }
-        float max_reach = 0.0f;
-        foreach (Variant b in bodies)
-        {
-            max_reach = maxf(max_reach, VFloat(VDict(b)["reach"]));
-        }
-        bodies.sort_custom((Variant a, Variant b) => { return ((VVec2(VDict(a)["xz"])).X < (VVec2(VDict(b)["xz"])).X); });
-        for (int _iter = 0; _iter < 2; _iter++)
-        {
-            List<Vector2> pushes = new List<Vector2>();
-            ResizeList(pushes, bodies.Count);
-            FillList(pushes, Vector2.Zero);
-            GArray pairs = new GArray();
-            for (int i = 0; i < bodies.Count; i++)
-            {
-                GDict a = VDict(bodies[i]);
-                for (int j = (i + 1); j < bodies.Count; j++)
-                {
-                    GDict b = VDict(bodies[j]);
-                    if ((((VVec2(b["xz"])).X - (VVec2(a["xz"])).X) > (max_reach * 2.0f)))
-                    {
-                        break;
-                    }
-                    if (_pair_exempt(VObj<Slime>(a["slime"]), VObj<Slime>(b["slime"])))
-                    {
-                        continue;
-                    }
-                    if (((VFloat(a["top"]) <= (VFloat(b["bottom"]) + tuning.skin)) || (VFloat(b["top"]) <= (VFloat(a["bottom"]) + tuning.skin))))
-                    {
-                        continue;
-                    }
-                    Vector2 d = (VVec2(b["xz"]) - VVec2(a["xz"]));
-                    float dist = d.Length();
-                    Vector2 dir = ((dist > 1e-5f) ? (d / dist) : Vector2.Right);
-                    float ra = VFloat(CallMethod(a["slime"].AsGodotObject().Get("model").AsGodotObject(), "horizontal_support", new Vector3(dir.X, 0.0f, dir.Y)));
-                    float rb = VFloat(CallMethod(b["slime"].AsGodotObject().Get("model").AsGodotObject(), "horizontal_support", new Vector3(-dir.X, 0.0f, -dir.Y)));
-                    float pen = (((ra + rb) - tuning.skin) - dist);
-                    if ((pen <= 0.0f))
-                    {
-                        continue;
-                    }
-                    float ma = VFloat(a["mass"]);
-                    float mb = VFloat(b["mass"]);
-                    float total = (ma + mb);
-                    if ((total <= 1e-6f))
-                    {
-                        continue;
-                    }
-                    pushes[i] -= (dir * (((pen * mb) / total)));
-                    pushes[j] += (dir * (((pen * ma) / total)));
-                    pairs.Add(new GArray { i, j });
-                }
-            }
-            if ((pairs.Count == 0))
-            {
+            var bodies = _separationBodies;
+            float maxReach = GatherSeparationBodies();
+            int count = bodies.Count;
+            if (count < 2)
                 return;
-            }
-            bool moved = false;
-            List<Vector2> denied = new List<Vector2>();
-            ResizeList(denied, bodies.Count);
-            FillList(denied, Vector2.Zero);
-            for (int i = 0; i < bodies.Count; i++)
+            PrepareSeparationBuffers(count);
+            bodies.Sort(CompareSeparationX);
+            var pairs = _separationPairs;
+            var pushes = _separationPushes;
+            var denied = _separationDenied;
+            for (int iter = 0; iter < 2; iter++)
             {
-                Slime s = VObj<Slime>(VDict(bodies[i])["slime"]);
-                Vector2 push = pushes[i];
-                if ((!(is_instance_valid(s)) || (push.LengthSquared() < 1e-8f)))
+                Array.Clear(pushes, 0, count);
+                pairs.Clear();
+                for (int i = 0; i < count; i++)
                 {
-                    continue;
-                }
-                float cap = ((VFloat(VDict(bodies[i])["reach"]) * tuning.max_step_fraction) * 0.5f);
-                if ((push.Length() > cap))
-                {
-                    push *= (cap / push.Length());
-                }
-                Vector2 n = push.Normalized();
-                float frac = s.motor.apply_slime_separation(new Vector3(push.X, 0.0f, push.Y), new Vector3(n.X, 0.0f, n.Y));
-                if ((frac < 0.999f))
-                {
-                    denied[i] = (push * ((1.0f - frac)));
-                }
-                if ((frac > 1e-4f))
-                {
-                    moved = true;
-                    s._sync_proxy();
-                }
-            }
-            foreach (Variant pair in pairs)
-            {
-                int i = VInt(VArr(pair)[0]);
-                int j = VInt(VArr(pair)[1]);
-                Slime a = VObj<Slime>(VDict(bodies[i])["slime"]);
-                Slime b = VObj<Slime>(VDict(bodies[j])["slime"]);
-                if ((!(is_instance_valid(a)) || !(is_instance_valid(b))))
-                {
-                    continue;
-                }
-                Vector2 da = denied[i];
-                if ((da.LengthSquared() > 1e-8f))
-                {
-                    Vector3 push_a = new Vector3(-da.X, 0.0f, -da.Y);
-                    float frac_a = b.motor.apply_slime_separation(push_a, push_a.Normalized());
-                    if ((frac_a > 1e-4f))
+                    var a = bodies[i];
+                    for (int j = i + 1; j < count; j++)
                     {
-                        b._sync_proxy();
-                        moved = true;
+                        var b = bodies[j];
+                        if (b.Xz.X - a.Xz.X > maxReach * 2.0f)
+                            break;
+                        if (AccumulateSeparation(a, b, ref pushes[i], ref pushes[j]))
+                            pairs.Add((i, j));
                     }
-                    denied[i] = Vector2.Zero;
                 }
-                Vector2 db = denied[j];
-                if ((db.LengthSquared() > 1e-8f))
+                if (pairs.Count == 0)
+                    return;
+
+                bool moved = false;
+                Array.Clear(denied, 0, count);
+                for (int i = 0; i < count; i++)
                 {
-                    Vector3 push_b = new Vector3(-db.X, 0.0f, -db.Y);
-                    float frac_b = a.motor.apply_slime_separation(push_b, push_b.Normalized());
-                    if ((frac_b > 1e-4f))
+                    Slime slime = bodies[i].Slime;
+                    Vector2 push = pushes[i];
+                    if (!is_instance_valid(slime) || push.LengthSquared() < 1e-8f)
+                        continue;
+                    float cap = (bodies[i].Reach * tuning.max_step_fraction) * 0.5f;
+                    if (push.Length() > cap)
+                        push *= cap / push.Length();
+                    Vector2 n = push.Normalized();
+                    float frac = slime.motor.apply_slime_separation(new Vector3(push.X, 0, push.Y), new Vector3(n.X, 0, n.Y));
+                    if (frac < 0.999f)
+                        denied[i] = push * (1.0f - frac);
+                    if (frac > 1e-4f)
                     {
-                        a._sync_proxy();
                         moved = true;
+                        slime._sync_proxy();
                     }
-                    denied[j] = Vector2.Zero;
                 }
-            }
-            if (!(moved))
-            {
-                return;
-            }
-            for (int i = 0; i < bodies.Count; i++)
-            {
-                Slime s = VObj<Slime>(VDict(bodies[i])["slime"]);
-                if (is_instance_valid(s))
+                foreach (var (i, j) in pairs)
                 {
-                    VDict(bodies[i])["xz"] = new Vector2(s.GlobalPosition.X, s.GlobalPosition.Z);
+                    Slime a = bodies[i].Slime, b = bodies[j].Slime;
+                    if (!is_instance_valid(a) || !is_instance_valid(b))
+                        continue;
+                    if (denied[i].LengthSquared() > 1e-8f)
+                    {
+                        Vector2 da = denied[i];
+                        Vector3 pushA = new(-da.X, 0, -da.Y);
+                        if (b.motor.apply_slime_separation(pushA, pushA.Normalized()) > 1e-4f)
+                        {
+                            b._sync_proxy();
+                            moved = true;
+                        }
+                        denied[i] = Vector2.Zero;
+                    }
+                    if (denied[j].LengthSquared() > 1e-8f)
+                    {
+                        Vector2 db = denied[j];
+                        Vector3 pushB = new(-db.X, 0, -db.Y);
+                        if (a.motor.apply_slime_separation(pushB, pushB.Normalized()) > 1e-4f)
+                        {
+                            a._sync_proxy();
+                            moved = true;
+                        }
+                        denied[j] = Vector2.Zero;
+                    }
+                }
+                if (!moved)
+                    return;
+                for (int i = 0; i < count; i++)
+                {
+                    var body = bodies[i];
+                    if (is_instance_valid(body.Slime))
+                    {
+                        Vector3 p = body.Slime.GlobalPosition;
+                        body.Xz = new Vector2(p.X, p.Z);
+                        bodies[i] = body;
+                    }
                 }
             }
+        }
+        finally
+        {
+            _separationBodies.Clear();
         }
     }
 
     public void _separate_slimes_legacy()
     {
-        GArray bodies = new GArray();
-        foreach (Slime s in registered_slimes)
-        {
-            if (((!(is_instance_valid(s)) || s.is_merging) || (s.model == null)))
-            {
-                continue;
-            }
-            Vector3 foot = (s.GlobalPosition + new Vector3(0.0f, (-s.model.rest_half_height * s.model.scale), 0.0f));
-            bodies.Add(new GDict { { "slime", s }, { "xz", new Vector2(s.GlobalPosition.X, s.GlobalPosition.Z) }, { "bottom", foot.Y }, { "top", (foot.Y + s.model.full_height) }, { "mass", (s.get_volume() * (((s.role == Slime.Role.PLAYER) ? 2.0f : 1.0f))) } });
-        }
-        if ((bodies.Count < 2))
-        {
+        if (registered_slimes.Count < 2)
             return;
-        }
-        List<Vector2> pushes = new List<Vector2>();
-        ResizeList(pushes, bodies.Count);
-        FillList(pushes, Vector2.Zero);
-        for (int i = 0; i < bodies.Count; i++)
+        try
         {
-            GDict a = VDict(bodies[i]);
-            for (int j = (i + 1); j < bodies.Count; j++)
+            GatherSeparationBodies();
+            var bodies = _separationBodies;
+            int count = bodies.Count;
+            if (count < 2)
+                return;
+            PrepareSeparationBuffers(count);
+            var pushes = _separationPushes;
+            Array.Clear(pushes, 0, count);
+            // The legacy solver intentionally retains registration order and its single pass.
+            for (int i = 0; i < count; i++)
+                for (int j = i + 1; j < count; j++)
+                    AccumulateSeparation(bodies[i], bodies[j], ref pushes[i], ref pushes[j]);
+            for (int i = 0; i < count; i++)
             {
-                GDict b = VDict(bodies[j]);
-                if (_pair_exempt(VObj<Slime>(a["slime"]), VObj<Slime>(b["slime"])))
-                {
+                Slime slime = bodies[i].Slime;
+                Vector2 push = pushes[i];
+                if (!is_instance_valid(slime) || push.LengthSquared() < 1e-8f)
                     continue;
-                }
-                if (((VFloat(a["top"]) <= (VFloat(b["bottom"]) + tuning.skin)) || (VFloat(b["top"]) <= (VFloat(a["bottom"]) + tuning.skin))))
-                {
-                    continue;
-                }
-                Vector2 d = (VVec2(b["xz"]) - VVec2(a["xz"]));
-                float dist = d.Length();
-                Vector2 dir = ((dist > 1e-5f) ? (d / dist) : Vector2.Right);
-                float ra = VFloat(CallMethod(a["slime"].AsGodotObject().Get("model").AsGodotObject(), "horizontal_support", new Vector3(dir.X, 0.0f, dir.Y)));
-                float rb = VFloat(CallMethod(b["slime"].AsGodotObject().Get("model").AsGodotObject(), "horizontal_support", new Vector3(-dir.X, 0.0f, -dir.Y)));
-                float pen = (((ra + rb) - tuning.skin) - dist);
-                if ((pen <= 0.0f))
-                {
-                    continue;
-                }
-                float ma = VFloat(a["mass"]);
-                float mb = VFloat(b["mass"]);
-                float total = (ma + mb);
-                if ((total <= 1e-6f))
-                {
-                    continue;
-                }
-                pushes[i] -= (dir * (((pen * mb) / total)));
-                pushes[j] += (dir * (((pen * ma) / total)));
+                float cap = ((slime.model.rest_max_radius * slime.model.scale) * tuning.max_step_fraction) * 0.5f;
+                if (push.Length() > cap)
+                    push *= cap / push.Length();
+                slime.motor.move_horizontal(new Vector3(push.X, 0, push.Y));
+                slime._sync_proxy();
             }
         }
-        for (int i = 0; i < bodies.Count; i++)
+        finally
         {
-            Slime s = VObj<Slime>(VDict(bodies[i])["slime"]);
-            Vector2 push = pushes[i];
-            if ((!(is_instance_valid(s)) || (push.LengthSquared() < 1e-8f)))
-            {
+            _separationBodies.Clear();
+        }
+    }
+
+    private float GatherSeparationBodies()
+    {
+        float maxReach = 0;
+        foreach (Slime slime in registered_slimes)
+        {
+            if (!is_instance_valid(slime) || slime.is_merging || slime.model == null)
                 continue;
-            }
-            float cap = (((s.model.rest_max_radius * s.model.scale) * tuning.max_step_fraction) * 0.5f);
-            if ((push.Length() > cap))
+            var model = slime.model;
+            Vector3 p = slime.GlobalPosition;
+            float bottom = p.Y + (-model.rest_half_height * model.scale);
+            float reach = model.rest_max_radius * model.scale;
+            _separationBodies.Add(new SeparationBody
             {
-                push *= (cap / push.Length());
-            }
-            s.motor.move_horizontal(new Vector3(push.X, 0.0f, push.Y));
-            s._sync_proxy();
+                Slime = slime, Xz = new Vector2(p.X, p.Z),
+                Bottom = bottom, Top = bottom + model.full_height,
+                Reach = reach, Mass = slime.get_volume() * (slime.role == Slime.Role.PLAYER ? 2.0f : 1.0f)
+            });
+            maxReach = maxf(maxReach, reach);
         }
+        return maxReach;
+    }
+
+    private void PrepareSeparationBuffers(int count)
+    {
+        if (_separationPushes.Length >= count)
+            return;
+        int capacity = Math.Max(count, _separationPushes.Length * 2);
+        _separationPushes = new Vector2[capacity];
+        _separationDenied = new Vector2[capacity];
+    }
+
+    private bool AccumulateSeparation(SeparationBody a, SeparationBody b, ref Vector2 pushA, ref Vector2 pushB)
+    {
+        if (_pair_exempt(a.Slime, b.Slime) ||
+            a.Top <= b.Bottom + tuning.skin || b.Top <= a.Bottom + tuning.skin)
+            return false;
+        Vector2 d = b.Xz - a.Xz;
+        float dist = d.Length();
+        Vector2 dir = dist > 1e-5f ? d / dist : Vector2.Right;
+        float ra = a.Slime.model.horizontal_support(new Vector3(dir.X, 0, dir.Y));
+        float rb = b.Slime.model.horizontal_support(new Vector3(-dir.X, 0, -dir.Y));
+        float pen = ((ra + rb) - tuning.skin) - dist;
+        if (pen <= 0)
+            return false;
+        float total = a.Mass + b.Mass;
+        if (total <= 1e-6f)
+            return false;
+        pushA -= dir * ((pen * b.Mass) / total);
+        pushB += dir * ((pen * a.Mass) / total);
+        return true;
     }
 
     public bool _pair_exempt(Slime a, Slime b)
@@ -2114,7 +2107,7 @@ public partial class SlimeProps : Node3D
     public void _update_eat_uniforms(Slime s, float dt)
     {
         s.press_amt = lerpf(s.press_amt, 0.0f, (1.0f - exp((-15.0f * dt))));
-        s.set_shader_param(new StringName("uPressAmt"), s.press_amt);
+        s.set_shader_param(SN_PRESS_AMT, s.press_amt);
         s.calm = lerpf(s.calm, 0.0f, (1.0f - exp((-12.0f * dt))));
     }
 
@@ -2191,17 +2184,17 @@ public partial class SlimeProps : Node3D
         {
             s._solid_dent_props.Add(_top_props[i]);
         }
-        bool had_solids = VBool(s.GetMeta(new StringName("_solid_dirty"), true));
+        bool had_solids = VBool(s.GetMeta(SN_SOLID_DIRTY, true));
         if (((count == 0) && !(had_solids)))
         {
             return;
         }
-        s.SetMeta(new StringName("_solid_dirty"), (count > 0));
+        s.SetMeta(SN_SOLID_DIRTY, (count > 0));
         if ((s._mat == null))
         {
             return;
         }
-        s._mat.SetShaderParameter(new StringName("uActiveSolidCount"), count);
+        s._mat.SetShaderParameter(SN_ACTIVE_SOLID_COUNT, count);
         if ((count == 0))
         {
             return;
@@ -2232,10 +2225,10 @@ public partial class SlimeProps : Node3D
                 _solid_dir_buf[i] = Vector3.Zero;
             }
         }
-        s._mat.SetShaderParameter(new StringName("uSolidPos"), _solid_pos_buf);
-        s._mat.SetShaderParameter(new StringName("uSolidParam"), _solid_param_buf);
-        s._mat.SetShaderParameter(new StringName("uSolidHalf"), _solid_half_buf);
-        s._mat.SetShaderParameter(new StringName("uSolidDir"), _solid_dir_buf);
+        s._mat.SetShaderParameter(SN_SOLID_POS, _solid_pos_buf);
+        s._mat.SetShaderParameter(SN_SOLID_PARAM, _solid_param_buf);
+        s._mat.SetShaderParameter(SN_SOLID_HALF, _solid_half_buf);
+        s._mat.SetShaderParameter(SN_SOLID_DIR, _solid_dir_buf);
     }
 
     public void _update_solid_uniforms_visual(Slime s)
@@ -2259,7 +2252,7 @@ public partial class SlimeProps : Node3D
         }
         if ((valid_count > 0))
         {
-            s._mat.SetShaderParameter(new StringName("uSolidPos"), _solid_pos_buf);
+            s._mat.SetShaderParameter(SN_SOLID_POS, _solid_pos_buf);
         }
     }
 

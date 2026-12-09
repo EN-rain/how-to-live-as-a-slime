@@ -237,6 +237,22 @@ public partial class DungeonCaveBuilder : Node3D
         {
             _build_corridor_segment(corr);
         }
+        var skipNodes = new HashSet<Node>();
+        foreach (GDict sp in _timed_spikes)
+        {
+            Node3D sn = VObj<Node3D>(DGet(sp, "node"));
+            if (sn != null)
+            {
+                skipNodes.Add(sn);
+            }
+        }
+        bool ShouldSkip(Node n) =>
+            skipNodes.Contains(n)
+            || (n is MeshInstance3D mi && (mi.MaterialOverride == _water_cistern_mat || mi.MaterialOverride == _water_fall_mat || mi.MaterialOverride == _water_abyss_mat));
+        StaticBatchUtility.MergeStaticMeshes(this, ShouldSkip);
+        StaticBatchUtility.MergeStaticColliders(this, LAYER_OBSTACLES, ShouldSkip);
+        StaticBatchUtility.MergeStaticColliders(this, LAYER_TERRAIN, ShouldSkip);
+        StaticBatchUtility.AttachParticleVisibilityGating(this);
     }
 
     public static Vector2 _cell_world(Vector2I g)

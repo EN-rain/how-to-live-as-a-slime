@@ -266,18 +266,49 @@ public partial class WorldLandmarks : RefCounted
         }
         return false;
     }
-    public static GDict _road_seg_cache = new GDict();
+    // Road geometry is read on hot foliage and habitat placement paths. Keep the
+    // authored points in managed memory; only the one Webwood endpoint varies.
+    // No per-layout cache means arbitrary centers cannot produce stale geometry.
+    private readonly record struct RoadSegment(Vector2 Start, Vector2 End, bool EndsAtWebwood = false)
+    {
+        public Vector2 EndFor(Vector2 webwoodCenter) => EndsAtWebwood ? webwoodCenter : End;
+    }
 
+    private static readonly RoadSegment[] Roads =
+    {
+        new(new Vector2(-6.0f, -17.0f), new Vector2(-16.0f, -28.0f)),
+        new(new Vector2(-16.0f, -28.0f), new Vector2(-20.0f, -38.0f)),
+        new(new Vector2(-6.0f, 15.0f), new Vector2(-105.0f, 140.0f)),
+        new(new Vector2(-105.0f, 140.0f), new Vector2(-220.0f, 260.0f)),
+        new(new Vector2(-220.0f, 260.0f), SPIDER_TRAIL_START),
+        new(SPIDER_TRAIL_START, SPIDER_TRAIL_BEND),
+        new(SPIDER_TRAIL_BEND, default, EndsAtWebwood: true),
+        new(new Vector2(12.0f, 15.0f), new Vector2(215.0f, 185.0f)),
+        new(new Vector2(215.0f, 185.0f), new Vector2(375.0f, 442.0f)),
+        new(new Vector2(375.0f, 442.0f), new Vector2(460.0f, 442.0f)),
+        new(new Vector2(460.0f, 442.0f), new Vector2(460.0f, 490.0f)),
+        new(new Vector2(460.0f, 442.0f), RAT_WARREN_MOUTH),
+        new(SPIDER_TRAIL_START, new Vector2(-530.0f, 316.0f)),
+        new(new Vector2(-530.0f, 316.0f), new Vector2(-820.0f, 344.0f)),
+        new(new Vector2(-820.0f, 344.0f), SKEL_CAVE_MOUTH),
+        new(new Vector2(18.0f, -14.0f), new Vector2(150.0f, -125.0f)),
+        new(new Vector2(150.0f, -125.0f), new Vector2(286.0f, -218.0f)),
+        new(new Vector2(286.0f, -218.0f), WOLF_CRAG_CENTER),
+        new(new Vector2(150.0f, -125.0f), new Vector2(82.0f, -390.0f)),
+        new(new Vector2(82.0f, -390.0f), new Vector2(28.0f, -610.0f)),
+        new(new Vector2(28.0f, -610.0f), new Vector2(16.0f, -738.0f)),
+        new(new Vector2(-530.0f, 316.0f), new Vector2(-685.0f, 165.0f)),
+        new(new Vector2(-685.0f, 165.0f), new Vector2(-815.0f, 18.0f)),
+        new(new Vector2(-815.0f, 18.0f), new Vector2(-898.0f, -88.0f)),
+    };
+
+    // The road-texture builder needs writable Godot arrays for its temporary spurs.
     public static List<GArray> get_world_road_segments(Vector2 webwood_center = default)
     {
-        Variant cached = DGet(_road_seg_cache, webwood_center);
-        if ((cached.VariantType != Variant.Type.Nil))
-        {
-            return GArrayToList<GArray>(VArr(cached));
-        }
-        List<GArray> segs = new List<GArray> { new GArray { new Vector2(-6.0f, -17.0f), new Vector2(-16.0f, -28.0f) }, new GArray { new Vector2(-16.0f, -28.0f), new Vector2(-20.0f, -38.0f) }, new GArray { new Vector2(-6.0f, 15.0f), new Vector2(-105.0f, 140.0f) }, new GArray { new Vector2(-105.0f, 140.0f), new Vector2(-220.0f, 260.0f) }, new GArray { new Vector2(-220.0f, 260.0f), SPIDER_TRAIL_START }, new GArray { SPIDER_TRAIL_START, SPIDER_TRAIL_BEND }, new GArray { SPIDER_TRAIL_BEND, webwood_center }, new GArray { new Vector2(12.0f, 15.0f), new Vector2(215.0f, 185.0f) }, new GArray { new Vector2(215.0f, 185.0f), new Vector2(375.0f, 442.0f) }, new GArray { new Vector2(375.0f, 442.0f), new Vector2(460.0f, 442.0f) }, new GArray { new Vector2(460.0f, 442.0f), new Vector2(460.0f, 490.0f) }, new GArray { new Vector2(460.0f, 442.0f), RAT_WARREN_MOUTH }, new GArray { SPIDER_TRAIL_START, new Vector2(-530.0f, 316.0f) }, new GArray { new Vector2(-530.0f, 316.0f), new Vector2(-820.0f, 344.0f) }, new GArray { new Vector2(-820.0f, 344.0f), SKEL_CAVE_MOUTH }, new GArray { new Vector2(18.0f, -14.0f), new Vector2(150.0f, -125.0f) }, new GArray { new Vector2(150.0f, -125.0f), new Vector2(286.0f, -218.0f) }, new GArray { new Vector2(286.0f, -218.0f), WOLF_CRAG_CENTER }, new GArray { new Vector2(150.0f, -125.0f), new Vector2(82.0f, -390.0f) }, new GArray { new Vector2(82.0f, -390.0f), new Vector2(28.0f, -610.0f) }, new GArray { new Vector2(28.0f, -610.0f), new Vector2(16.0f, -738.0f) }, new GArray { new Vector2(-530.0f, 316.0f), new Vector2(-685.0f, 165.0f) }, new GArray { new Vector2(-685.0f, 165.0f), new Vector2(-815.0f, 18.0f) }, new GArray { new Vector2(-815.0f, 18.0f), new Vector2(-898.0f, -88.0f) } };
-        _road_seg_cache[webwood_center] = ToGArray(segs);
-        return segs;
+        var result = new List<GArray>(Roads.Length);
+        foreach (var road in Roads)
+            result.Add(new GArray { road.Start, road.EndFor(webwood_center) });
+        return result;
     }
 
     public static List<Vector2> get_roadside_turnout_candidates()
@@ -290,10 +321,10 @@ public partial class WorldLandmarks : RefCounted
         float best_d = 1e6f;
         Vector2 best_closest = xz;
         Vector2 best_dir = new Vector2(1.0f, 0.0f);
-        foreach (GArray seg in get_world_road_segments(webwood_center))
+        foreach (var road in Roads)
         {
-            Vector2 a = VVec2(seg[0]);
-            Vector2 b = VVec2(seg[1]);
+            Vector2 a = road.Start;
+            Vector2 b = road.EndFor(webwood_center);
             Vector2 ab = (b - a);
             float l2 = ab.LengthSquared();
             float t = clampf((((xz - a)).Dot(ab) / maxf(l2, 1e-6f)), 0.0f, 1.0f);
@@ -338,9 +369,9 @@ public partial class WorldLandmarks : RefCounted
         }
         Vector2 p = new Vector2(x, z);
         float d2_min = 1e12f;
-        foreach (GArray seg in get_world_road_segments(webwood_center))
+        foreach (var road in Roads)
         {
-            float d2 = _seg_dist_sq_2d(p, VVec2(seg[0]), VVec2(seg[1]));
+            float d2 = _seg_dist_sq_2d(p, road.Start, road.EndFor(webwood_center));
             if ((d2 < d2_min))
             {
                 d2_min = d2;
@@ -357,10 +388,10 @@ public partial class WorldLandmarks : RefCounted
             float best_d = 1e6f;
             Vector2 best_closest = @out;
             Vector2 best_dir = new Vector2(1.0f, 0.0f);
-            foreach (GArray seg in get_world_road_segments(webwood_center))
+            foreach (var road in Roads)
             {
-                Vector2 a = VVec2(seg[0]);
-                Vector2 b = VVec2(seg[1]);
+                Vector2 a = road.Start;
+                Vector2 b = road.EndFor(webwood_center);
                 Vector2 ab = (b - a);
                 float l2 = ab.LengthSquared();
                 float t = clampf((((@out - a)).Dot(ab) / maxf(l2, 1e-6f)), 0.0f, 1.0f);

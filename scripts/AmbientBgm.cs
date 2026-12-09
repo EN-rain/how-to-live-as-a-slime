@@ -156,7 +156,7 @@ public partial class AmbientBgm : Node
             Data = bytes,
             LoopMode = AudioStreamWav.LoopModeEnum.Forward,
             LoopBegin = 0,
-            LoopEnd = n,
+            LoopEnd = Mathf.Max(1, n - 4),
         };
         return wav;
     }

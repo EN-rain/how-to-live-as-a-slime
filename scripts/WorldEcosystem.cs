@@ -56,10 +56,10 @@ public partial class WorldEcosystem : Node3D
     public List<LivingActor> _village_actors = new List<LivingActor>();
     public List<LivingActor> _hostile_actors = new List<LivingActor>();
     public Slime player_slime = null;
-    public Node _terrain = null;
+    public TerrainScene _terrain = null;
     public Node _village_root = null;
     public WorldTimeWeather _time_weather = null;
-    public Node _cave_atm = null;
+    public CaveAtmosphere _cave_atm = null;
     public bool _dock_cache_done = false;
     public bool _has_dock = false;
     public Vector2 _dock_shore_xy = Vector2.Zero;
@@ -72,13 +72,30 @@ public partial class WorldEcosystem : Node3D
     public GDict _model_y_bounds_cache = new GDict();
     public GDict _weapon_cache = new GDict();
     public StandardMaterial3D _mat_glow_eye;
-    public GDict _spatial_grid = new GDict();
+    private readonly Dictionary<long, List<LivingActor>> _spatialGrid = new(128);
     public float _village_provoked_timer = 0.0f;
-    public GDict _group_provoked_timers = new GDict();
+    private readonly Dictionary<StringName, float> _groupProvokedTimers = new();
+    private readonly List<StringName> _expiredPacksScratch = new(16);
     public float _slime_bounce_cd = 0.0f;
     public int _frame_counter = 0;
     public ActorModelLibrary model_library = new ActorModelLibrary();
-    public List<GDict> _projectiles = new List<GDict>();
+    private sealed class ProjectileEntry
+    {
+        public Node3D Node;
+        public Node3D Arrow;
+        public MeshInstance3D Bolt;
+        public bool Active;
+        public Vector3 Vel;
+        public float Life;
+        public float Dmg;
+        public LivingActor.Faction Faction;
+        public LivingActor Shooter;
+        public StringName ShooterPack = new StringName("");
+        public bool IsSpell;
+    }
+    private readonly List<ProjectileEntry> _projectiles = new(PROJ_POOL_SIZE);
+    private static readonly StringName SN_EMPTY = new StringName("");
+    private static long PackCell(int cx, int cz) => ((long)cx << 32) | (uint)cz;
     public int _active_projectile_count = 0;
     public MultiMeshInstance3D _hp_bar_mm = null;
     public QuadMesh _hp_bar_im_quad = null;
@@ -94,13 +111,15 @@ public partial class WorldEcosystem : Node3D
 
     public async void _initialize_ecosystem()
     {
+        var desktopBoot = DesktopWorldBoot.For(this);
+        if (desktopBoot != null && !await desktopBoot.TerrainReady) return;
         Node root = GetParent();
         if ((root != null))
         {
             player_slime = (root.GetNodeOrNull("Slime") as Slime);
-            _terrain = root.GetNodeOrNull("TerrainScene");
+            _terrain = root.GetNodeOrNull("TerrainScene") as TerrainScene;
             _time_weather = (root.GetNodeOrNull("WorldTimeWeather") as WorldTimeWeather);
-            while ((is_instance_valid(_terrain) && VBool(_terrain.Get("_android_build_in_progress"))))
+            while ((is_instance_valid(_terrain) && _terrain._android_build_in_progress))
             {
                 if (!(IsInsideTree()))
                 {
@@ -118,14 +137,53 @@ public partial class WorldEcosystem : Node3D
                 Node cs = _terrain.GetNodeOrNull("CaveSystem");
                 if ((cs != null))
                 {
-                    _cave_atm = cs.GetNodeOrNull("CaveAtmosphere");
+                    _cave_atm = cs.GetNodeOrNull("CaveAtmosphere") as CaveAtmosphere;
                 }
             }
         }
-        nav_graph.build(_village_root);
-        _scan_model_library();
-        _spawn_all_populations();
+        if (desktopBoot == null)
+        {
+            nav_graph.build(_village_root);
+            _scan_model_library();
+            _spawn_all_populations();
+            _register_territory_expansion();
+            return;
+        }
+        try
+        {
+            await desktopBoot.PaintPhase("Connecting paths and local routes…");
+            nav_graph.build(_village_root);
+            _scan_model_library();
+            await desktopBoot.PaintPhase("Placing wildlife and villagers…");
+            _spawn_all_populations();
+            await desktopBoot.PaintPhase("Opening up the nearby territories…");
+            _register_territory_expansion();
+            desktopBoot.MarkPopulated();
+        }
+        catch (Exception error)
+        {
+            desktopBoot.Fail(error);
+        }
     }
+
+    // The QA-only switch gives the same build an unmodified-world baseline.
+    private void _register_territory_expansion()
+    {
+        if (!is_instance_valid(_terrain) ||
+            Array.IndexOf(OS.GetCmdlineUserArgs(), "--no-territory-expansion") >= 0)
+            return;
+
+        var expansion = new Node3D { Name = "TerritoryExpansion" };
+        AddChild(expansion);
+        var wildlife = new Node3D { Name = "Wildlife" };
+        var humanoids = new Node3D { Name = "Humanoids" };
+        expansion.AddChild(wildlife);
+        expansion.AddChild(humanoids);
+        WildlifeTerritories.Add(this, _terrain, wildlife);
+        RegisterHumanoidTerritories(humanoids);
+    }
+
+    partial void RegisterHumanoidTerritories(Node3D root);
 
     public void _scan_model_library()
     {
@@ -181,7 +239,19 @@ public partial class WorldEcosystem : Node3D
             bolt_vis.Visible = false;
             holder.AddChild(bolt_vis);
             AddChild(holder);
-            _projectiles.Add(new GDict { { "node", holder }, { "arrow", arrow_vis }, { "bolt", bolt_vis }, { "active", false }, { "vel", Vector3.Zero }, { "life", 0.0f }, { "dmg", 14.0f }, { "faction", (int)(LivingActor.Faction.HOSTILE) }, { "shooter", default(Variant) }, { "is_spell", false } });
+            _projectiles.Add(new ProjectileEntry
+            {
+                Node = holder,
+                Arrow = arrow_vis,
+                Bolt = bolt_vis,
+                Active = false,
+                Vel = Vector3.Zero,
+                Life = 0.0f,
+                Dmg = 14.0f,
+                Faction = LivingActor.Faction.HOSTILE,
+                Shooter = null,
+                IsSpell = false,
+            });
         }
     }
 
@@ -891,24 +961,32 @@ public partial class WorldEcosystem : Node3D
         float dt = minf(delta, 0.05f);
         _frame_counter += 1;
         _village_provoked_timer = maxf(0.0f, (_village_provoked_timer - dt));
-        if (!((_group_provoked_timers.Count == 0)))
+        if (_groupProvokedTimers.Count > 0)
         {
-            List<StringName> expired_packs = new List<StringName>();
-            foreach (Variant pk in new GArray(_group_provoked_timers.Keys))
+            _expiredPacksScratch.Clear();
+            foreach (KeyValuePair<StringName, float> kv in _groupProvokedTimers)
             {
-                float rem = (VFloat(_group_provoked_timers[pk]) - dt);
-                if ((rem <= 0.0f))
+                if ((kv.Value - dt) <= 0.0f)
                 {
-                    expired_packs.Add(new StringName(VStr(pk)));
-                }
-                else
-                {
-                    _group_provoked_timers[pk] = rem;
+                    _expiredPacksScratch.Add(kv.Key);
                 }
             }
-            foreach (StringName pk in expired_packs)
+            foreach (StringName pk in _expiredPacksScratch)
             {
-                _group_provoked_timers.Remove(pk);
+                _groupProvokedTimers.Remove(pk);
+            }
+            if (_groupProvokedTimers.Count > 0)
+            {
+                _expiredPacksScratch.Clear();
+                foreach (StringName pk in _groupProvokedTimers.Keys)
+                {
+                    _expiredPacksScratch.Add(pk);
+                }
+                for (int i = 0; i < _expiredPacksScratch.Count; i++)
+                {
+                    StringName pk = _expiredPacksScratch[i];
+                    _groupProvokedTimers[pk] -= dt;
+                }
             }
         }
         float rain_val = ((_time_weather != null) ? _time_weather.rain_intensity : 0.0f);
@@ -919,12 +997,10 @@ public partial class WorldEcosystem : Node3D
         Vector3 cam_pos = ((cam != null) ? cam.GlobalPosition : ((((player_slime != null) && is_instance_valid(player_slime)) ? player_slime.GlobalPosition : Vector3.Zero)));
         bool cave_hidden = false;
         bool in_extra_cave = false;
-        if (_cave_atm != null)
+        if (_cave_atm != null && is_instance_valid(_cave_atm))
         {
-            Variant ec_v = _cave_atm.Get("_in_extra_cave");
-            in_extra_cave = ((ec_v.VariantType != Variant.Type.Nil) && VBool(ec_v));
-            Variant cf = _cave_atm.Get("_cave_factor");
-            if ((((cf.VariantType != Variant.Type.Nil) && (VFloat(cf) > 0.72f)) && !(in_extra_cave)))
+            in_extra_cave = _cave_atm._in_extra_cave;
+            if ((_cave_atm._cave_factor > 0.72f) && !in_extra_cave)
             {
                 cave_hidden = true;
             }
@@ -935,9 +1011,9 @@ public partial class WorldEcosystem : Node3D
         }
         if ((!(cave_hidden) || ((((_frame_counter & 7)) == 0))))
         {
-            foreach (Variant b in new GArray(_spatial_grid.Values))
+            foreach (List<LivingActor> b in _spatialGrid.Values)
             {
-                (VArr(b)).Clear();
+                b.Clear();
             }
             foreach (LivingActor act in actors)
             {
@@ -950,15 +1026,13 @@ public partial class WorldEcosystem : Node3D
                     continue;
                 }
                 Vector2I c = _cell_of(new Vector2(act.GlobalPosition.X, act.GlobalPosition.Z));
-                Variant bucket = DGet(_spatial_grid, c);
-                if ((bucket.VariantType == Variant.Type.Nil))
+                long key = PackCell(c.X, c.Y);
+                if (!_spatialGrid.TryGetValue(key, out List<LivingActor> bucket))
                 {
-                    _spatial_grid[c] = new GArray { act };
+                    bucket = new List<LivingActor>(8);
+                    _spatialGrid[key] = bucket;
                 }
-                else
-                {
-                    (VArr(bucket)).Add(act);
-                }
+                bucket.Add(act);
             }
         }
         bool any_hp_bar = false;
@@ -997,6 +1071,16 @@ public partial class WorldEcosystem : Node3D
                 act._ai_accum_dt = 0.0f;
                 act.step_ai(step_dt, this, rain_val, night_val, provoked);
             }
+            else if ((d_sq > 7225.0f))
+            {
+                act._ai_accum_dt += dt;
+                if ((act._ai_accum_dt >= 0.25f))
+                {
+                    float step_dt = minf(act._ai_accum_dt, 0.35f);
+                    act._ai_accum_dt = 0.0f;
+                    act.step_ai(step_dt, this, rain_val, night_val, provoked);
+                }
+            }
             else
             {
                 act._ai_accum_dt += dt;
@@ -1028,12 +1112,10 @@ public partial class WorldEcosystem : Node3D
         _slime_bounce_cd = maxf(0.0f, (_slime_bounce_cd - dt));
         bool cave_hidden = false;
         bool in_extra_cave = false;
-        if (_cave_atm != null)
+        if (_cave_atm != null && is_instance_valid(_cave_atm))
         {
-            Variant ec_v = _cave_atm.Get("_in_extra_cave");
-            in_extra_cave = ((ec_v.VariantType != Variant.Type.Nil) && VBool(ec_v));
-            Variant cf = _cave_atm.Get("_cave_factor");
-            if ((((cf.VariantType != Variant.Type.Nil) && (VFloat(cf) > 0.72f)) && !(in_extra_cave)))
+            in_extra_cave = _cave_atm._in_extra_cave;
+            if ((_cave_atm._cave_factor > 0.72f) && !in_extra_cave)
             {
                 cave_hidden = true;
             }
@@ -1062,14 +1144,13 @@ public partial class WorldEcosystem : Node3D
             {
                 for (int dz = -span; dz < (span + 1); dz++)
                 {
-                    Variant bucket = DGet(_spatial_grid, new Vector2I((@base.X + dx), (@base.Y + dz)));
-                    if ((bucket.VariantType == Variant.Type.Nil))
+                    if (!_spatialGrid.TryGetValue(PackCell(@base.X + dx, @base.Y + dz), out List<LivingActor> bucket) || bucket.Count == 0)
                     {
                         continue;
                     }
-                    foreach (Variant item in (VArr(bucket)))
+                    for (int i = 0; i < bucket.Count; i++)
                     {
-                        LivingActor act = VObj<LivingActor>(item);
+                        LivingActor act = bucket[i];
                         if (((((act == null) || !(is_instance_valid(act))) || ((int)act.faction != target_faction)) || !(act.is_alive())))
                         {
                             continue;
@@ -1107,19 +1188,17 @@ public partial class WorldEcosystem : Node3D
     {
         Vector2 push = Vector2.Zero;
         Vector2I @base = _cell_of(pos_xz);
-        foreach (Variant dx in new GArray { -1, 0, 1 })
+        for (int dx = -1; dx <= 1; dx++)
         {
-            foreach (Variant dz in new GArray { -1, 0, 1 })
+            for (int dz = -1; dz <= 1; dz++)
             {
-                Vector2I c = new Vector2I((@base.X + VInt(dx)), (@base.Y + VInt(dz)));
-                if (!(_spatial_grid.ContainsKey(c)))
+                if (!_spatialGrid.TryGetValue(PackCell(@base.X + dx, @base.Y + dz), out List<LivingActor> bucket) || bucket.Count == 0)
                 {
                     continue;
                 }
-                GArray bucket = VArr(_spatial_grid[c]);
-                foreach (Variant item in bucket)
+                for (int i = 0; i < bucket.Count; i++)
                 {
-                    LivingActor other = VObj<LivingActor>(item);
+                    LivingActor other = bucket[i];
                     if (((((other == null) || (other == self_actor)) || !(is_instance_valid(other))) || !(other.is_alive())))
                     {
                         continue;
@@ -1157,18 +1236,17 @@ public partial class WorldEcosystem : Node3D
         float sl_rad = (0.92f * player_slime.slime_scale);
         Vector2I @base = _cell_of(sl_xz);
         Vector2 slime_push_xz = Vector2.Zero;
-        foreach (Variant dx in new GArray { -1, 0, 1 })
+        for (int dx = -1; dx <= 1; dx++)
         {
-            foreach (Variant dz in new GArray { -1, 0, 1 })
+            for (int dz = -1; dz <= 1; dz++)
             {
-                Vector2I c = new Vector2I((@base.X + VInt(dx)), (@base.Y + VInt(dz)));
-                if (!(_spatial_grid.ContainsKey(c)))
+                if (!_spatialGrid.TryGetValue(PackCell(@base.X + dx, @base.Y + dz), out List<LivingActor> bucket) || bucket.Count == 0)
                 {
                     continue;
                 }
-                foreach (Variant item in (VArr(_spatial_grid[c])))
+                for (int i = 0; i < bucket.Count; i++)
                 {
-                    LivingActor act = VObj<LivingActor>(item);
+                    LivingActor act = bucket[i];
                     if ((((act == null) || !(is_instance_valid(act))) || !(act.is_alive())))
                     {
                         continue;
@@ -1218,18 +1296,17 @@ public partial class WorldEcosystem : Node3D
         }
         float slam_rad = (1.45f * player_slime.slime_scale);
         Vector2I @base = _cell_of(sl_xz);
-        foreach (Variant dx in new GArray { -1, 0, 1 })
+        for (int dx = -1; dx <= 1; dx++)
         {
-            foreach (Variant dz in new GArray { -1, 0, 1 })
+            for (int dz = -1; dz <= 1; dz++)
             {
-                Vector2I c = new Vector2I((@base.X + VInt(dx)), (@base.Y + VInt(dz)));
-                if (!(_spatial_grid.ContainsKey(c)))
+                if (!_spatialGrid.TryGetValue(PackCell(@base.X + dx, @base.Y + dz), out List<LivingActor> bucket) || bucket.Count == 0)
                 {
                     continue;
                 }
-                foreach (Variant item in (VArr(_spatial_grid[c])))
+                for (int i = 0; i < bucket.Count; i++)
                 {
-                    LivingActor act = VObj<LivingActor>(item);
+                    LivingActor act = bucket[i];
                     if (((((act == null) || !(is_instance_valid(act))) || !(act.is_alive())) || (act._slam_grace > 0.0f)))
                     {
                         continue;
@@ -1270,27 +1347,27 @@ public partial class WorldEcosystem : Node3D
 
     public void provoke_group(StringName pack_id, float duration = 36.0f)
     {
-        if (string.IsNullOrEmpty(pack_id.ToString()))
+        if (pack_id == null || pack_id.IsEmpty)
         {
             return;
         }
-        float cur = (float)(DFloat(_group_provoked_timers, pack_id, 0.0f));
-        _group_provoked_timers[pack_id] = maxf(cur, duration);
+        float cur = _groupProvokedTimers.TryGetValue(pack_id, out float existing) ? existing : 0.0f;
+        _groupProvokedTimers[pack_id] = maxf(cur, duration);
     }
 
     public bool is_group_provoked(StringName pack_id)
     {
-        if (string.IsNullOrEmpty(pack_id.ToString()))
+        if (pack_id == null || pack_id.IsEmpty)
         {
             return false;
         }
-        return ((float)(DFloat(_group_provoked_timers, pack_id, 0.0f)) > 0.0f);
+        return _groupProvokedTimers.TryGetValue(pack_id, out float rem) && rem > 0.0f;
     }
 
     public void clear_all_slime_aggro()
     {
         _village_provoked_timer = 0.0f;
-        _group_provoked_timers.Clear();
+        _groupProvokedTimers.Clear();
         foreach (LivingActor act in actors)
         {
             if (!(is_instance_valid(act)))
@@ -1315,10 +1392,8 @@ public partial class WorldEcosystem : Node3D
         {
             return;
         }
-        if (slime.HasMethod("apply_combat_hit"))
-        {
-            slime.Call("apply_combat_hit", volume_loss, impulse, attacker_name);
-        }
+        // Mono's dynamic Call requires all four arguments even though C# has a default.
+        slime.apply_combat_hit(volume_loss, impulse, attacker_name);
     }
 
     public void _on_slime_defeated_actor(LivingActor act)
@@ -1345,32 +1420,31 @@ public partial class WorldEcosystem : Node3D
         {
             d = Vector3.Forward;
         }
-        foreach (GDict p in _projectiles)
+        foreach (ProjectileEntry p in _projectiles)
         {
-            if (!(VBool(p["active"])))
+            if (!p.Active)
             {
-                Node3D node = VObj<Node3D>(p["node"]);
+                Node3D node = p.Node;
                 node.Visible = true;
                 node.GlobalPosition = origin;
                 if ((absf(d.Y) < 0.96f))
                 {
                     node.LookAt((origin + d), Vector3.Up);
                 }
-                p["active"] = true;
+                p.Active = true;
                 _active_projectile_count += 1;
-                p["vel"] = (d * ((is_spell ? 20.0f : 26.0f)));
-                p["life"] = 2.4f;
-                p["dmg"] = dmg;
-                p["faction"] = (int)(is_instance_valid(shooter) ? shooter.faction : LivingActor.Faction.HOSTILE);
-                p["shooter"] = shooter;
-                p["shooter_pack"] = (is_instance_valid(shooter) ? shooter.pack_id : new StringName(""));
-                p["is_spell"] = is_spell;
-                Node3D arrow_n = VObj<Node3D>(p["arrow"]);
-                if ((arrow_n != null))
+                p.Vel = (d * ((is_spell ? 20.0f : 26.0f)));
+                p.Life = 2.4f;
+                p.Dmg = dmg;
+                p.Faction = (is_instance_valid(shooter) ? shooter.faction : LivingActor.Faction.HOSTILE);
+                p.Shooter = shooter;
+                p.ShooterPack = (is_instance_valid(shooter) ? shooter.pack_id : SN_EMPTY);
+                p.IsSpell = is_spell;
+                if ((p.Arrow != null))
                 {
-                    arrow_n.Visible = !(is_spell);
+                    p.Arrow.Visible = !(is_spell);
                 }
-                (VObj<MeshInstance3D>(p["bolt"])).Visible = is_spell;
+                p.Bolt.Visible = is_spell;
                 return;
             }
         }
@@ -1383,25 +1457,25 @@ public partial class WorldEcosystem : Node3D
         Vector3 sl_pos = (sl_valid ? (sl.GlobalPosition + new Vector3(0.0f, (0.65f * sl.slime_scale), 0.0f)) : Vector3.Zero);
         float sl_rad = (sl_valid ? (1.1f * sl.slime_scale) : 1.0f);
         int active_left = 0;
-        foreach (GDict p in _projectiles)
+        foreach (ProjectileEntry p in _projectiles)
         {
-            if (!(VBool(p["active"])))
+            if (!p.Active)
             {
                 continue;
             }
-            p["life"] = (VFloat(p["life"]) - dt);
-            if ((VFloat(p["life"]) <= 0.0f))
+            p.Life -= dt;
+            if ((p.Life <= 0.0f))
             {
-                p["active"] = false;
-                (VObj<Node3D>(p["node"])).Visible = false;
+                p.Active = false;
+                p.Node.Visible = false;
                 continue;
             }
-            Node3D node = VObj<Node3D>(p["node"]);
-            Vector3 vel = VVec3(p["vel"]);
-            if (!(VBool(p["is_spell"])))
+            Node3D node = p.Node;
+            Vector3 vel = p.Vel;
+            if (!p.IsSpell)
             {
                 vel.Y -= (5.2f * dt);
-                p["vel"] = vel;
+                p.Vel = vel;
             }
             Vector3 next_pos = (node.GlobalPosition + (vel * dt));
             if ((vel.LengthSquared() > 0.01f))
@@ -1413,18 +1487,18 @@ public partial class WorldEcosystem : Node3D
                 }
             }
             node.GlobalPosition = next_pos;
-            int sf = VInt(p["faction"]);
-            StringName shooter_pk = new StringName(VStr(DGet(p, "shooter_pack", new StringName(""))));
+            LivingActor.Faction sf = p.Faction;
+            StringName shooter_pk = p.ShooterPack;
             bool can_hit_slime = false;
             if (sl_valid)
             {
-                if ((sf == (int)LivingActor.Faction.VILLAGE))
+                if ((sf == LivingActor.Faction.VILLAGE))
                 {
                     can_hit_slime = (_village_provoked_timer > 0.0f);
                 }
-                else if ((sf == (int)LivingActor.Faction.HOSTILE))
+                else if ((sf == LivingActor.Faction.HOSTILE))
                 {
-                    can_hit_slime = ((!(string.IsNullOrEmpty(shooter_pk.ToString()))) && is_group_provoked(shooter_pk));
+                    can_hit_slime = (shooter_pk != null && !shooter_pk.IsEmpty && is_group_provoked(shooter_pk));
                 }
             }
             if (can_hit_slime)
@@ -1433,28 +1507,27 @@ public partial class WorldEcosystem : Node3D
                 {
                     Vector2 xz_v = new Vector2(vel.X, vel.Z);
                     Vector2 d_xz = ((xz_v.LengthSquared() > 0.0001f) ? xz_v.Normalized() : Vector2.Right);
-                    damage_player_slime(sl, new Vector3((d_xz.X * 4.5f), 1.8f, (d_xz.Y * 4.5f)), (VFloat(p["dmg"]) * 0.038f), "an enemy archer");
-                    p["active"] = false;
+                    damage_player_slime(sl, new Vector3((d_xz.X * 4.5f), 1.8f, (d_xz.Y * 4.5f)), (p.Dmg * 0.038f), "an enemy archer");
+                    p.Active = false;
                     node.Visible = false;
                     continue;
                 }
             }
-            LivingActor.Faction enemy_f = ((sf == (int)LivingActor.Faction.HOSTILE) ? LivingActor.Faction.VILLAGE : LivingActor.Faction.HOSTILE);
+            LivingActor.Faction enemy_f = ((sf == LivingActor.Faction.HOSTILE) ? LivingActor.Faction.VILLAGE : LivingActor.Faction.HOSTILE);
             LivingActor hit = find_nearest_enemy_in_radius(new Vector2(next_pos.X, next_pos.Z), (int)(enemy_f), 1.05f);
             if ((((hit != null) && is_instance_valid(hit)) && (absf((next_pos.Y - ((hit.GlobalPosition.Y + 1.0f)))) < 1.25f)))
             {
                 Vector2 xz_v2 = new Vector2(vel.X, vel.Z);
                 Vector2 push = ((((xz_v2.LengthSquared() > 0.0001f) ? xz_v2.Normalized() : Vector2.Right)) * 3.8f);
-                Variant raw_shooter = p["shooter"];
-                Node shooter_node = ((((raw_shooter.VariantType != Variant.Type.Nil) && is_instance_valid(raw_shooter))) ? VObj<Node>(raw_shooter) : null);
-                hit.apply_damage(VFloat(p["dmg"]), push, shooter_node, false);
-                p["active"] = false;
+                Node shooter_node = (p.Shooter != null && is_instance_valid(p.Shooter)) ? p.Shooter : null;
+                hit.apply_damage(p.Dmg, push, shooter_node, false);
+                p.Active = false;
                 node.Visible = false;
                 continue;
             }
             if ((next_pos.Y <= sample_ground_y(next_pos.X, next_pos.Z, false)))
             {
-                p["active"] = false;
+                p.Active = false;
                 node.Visible = false;
                 continue;
             }
@@ -1554,9 +1627,9 @@ public partial class WorldEcosystem : Node3D
             return WorldLandmarks.sample_rat_warren_floor(z, x).W;
         }
         float ty = 0.0f;
-        if (((_terrain != null) && _terrain.HasMethod("sample_height")))
+        if (_terrain != null)
         {
-            ty = VFloat(_terrain.Call("sample_height", x, z));
+            ty = _terrain.sample_height(x, z);
         }
         if (support_dock)
         {

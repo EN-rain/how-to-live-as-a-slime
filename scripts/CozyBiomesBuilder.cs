@@ -40,6 +40,30 @@ public partial class CozyBiomesBuilder : Node3D
         _build_mesa_oasis(terrain);
         _build_shipwreck_cove(terrain);
         _build_roadside_pois(terrain);
+        var wispSet = new HashSet<Node>();
+        foreach (GDict w in _steam_wisps)
+        {
+            MeshInstance3D wn = VObj<MeshInstance3D>(DGet(w, "node"));
+            if (wn != null) wispSet.Add(wn);
+        }
+        bool ShouldSkipCozy(Node n)
+        {
+            if (wispSet.Contains(n)) return true;
+            if (n is MeshInstance3D mi && mi.MaterialOverride is ShaderMaterial sm && sm.Shader != null)
+            {
+                string rp = sm.Shader.ResourcePath;
+                if (!rp.EndsWith("landmark_rock.gdshader")) return true;
+            }
+            return false;
+        }
+        foreach (Node ch in GetChildren())
+        {
+            if (ch is Node3D biomeRoot && ch != _collider_body)
+            {
+                StaticBatchUtility.MergeStaticMeshes(biomeRoot, ShouldSkipCozy);
+                StaticBatchUtility.AttachParticleVisibilityGating(biomeRoot);
+            }
+        }
     }
 
     public override void _Process(double _delta_d)

@@ -1037,12 +1037,16 @@ public partial class TerrainScene : Node3D
         return new GDict();
     }
 
+    private static readonly Variant WebwoodCenterKey = Variant.From("center");
+
     public Vector2 get_webwood_center()
     {
-        if (!((_webwood_layout.Count == 0)))
-        {
-            return DVec2(_webwood_layout, "center", WorldLandmarks.SPIDER_FOREST_CENTER);
-        }
+        // This is reached for every land height sample. Query the live dictionary
+        // once: no per-query native key allocation, and no stale managed cache.
+        if (_webwood_layout.TryGetValue(WebwoodCenterKey, out Variant center))
+            return VVec2(center, WorldLandmarks.SPIDER_FOREST_CENTER);
+        if (_webwood_layout.Count != 0)
+            return WorldLandmarks.SPIDER_FOREST_CENTER;
         WebwoodRegion reg = (GetNodeOrNull("WebwoodRegion") as WebwoodRegion);
         if ((reg != null))
         {
@@ -1063,9 +1067,40 @@ public partial class TerrainScene : Node3D
     }
     public bool _android_build_in_progress = false;
     public int _android_build_gen = 0;
+    public float AndroidBuildProgress = 0.0f;
+    public string AndroidBuildStatus = "Building terrain...";
+    private float _regionCullAccum = 0.0f;
+    private readonly Dictionary<ulong, Vector2> _regionCenterCache = new();
+    private readonly Dictionary<ulong, List<GpuParticles3D>> _regionParticlesCache = new();
+    private bool _androidPerfApplied = false;
 
     public void rebuild()
     {
+        var boot = DesktopWorldBoot.For(this);
+        if (boot != null && boot.ClaimTerrain())
+        {
+            RebuildDesktopWorld(boot);
+            return;
+        }
+        RebuildTerrain(null).GetAwaiter().GetResult();
+    }
+
+    private async void RebuildDesktopWorld(DesktopWorldBoot boot)
+    {
+        try
+        {
+            await RebuildTerrain(boot);
+            boot.MarkTerrainReady();
+        }
+        catch (Exception error)
+        {
+            boot.Fail(error);
+        }
+    }
+
+    private async Task RebuildTerrain(DesktopWorldBoot boot)
+    {
+        if (boot != null) await boot.PaintPhase("Preparing terrain…");
         _android_build_gen += 1;
         _android_build_in_progress = false;
         _setup_noise();
@@ -1120,6 +1155,7 @@ public partial class TerrainScene : Node3D
         }
         if ((terrain_node != null))
         {
+            if (boot != null) await boot.PaintPhase("Shaping the land and collisions…");
             terrain_node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
             _build_terrain_mesh(terrain_node);
             if (!(Engine.IsEditorHint()))
@@ -1136,36 +1172,47 @@ public partial class TerrainScene : Node3D
             if ((settings_r != null))
             {
                 int q_idx_r = clampi(VInt(settings_r.get_value("graphics", "quality_preset", 0)), 0, (SlimeSettings.QUALITY_PRESETS.Count - 1));
-                _active_grass_vis_end = clampf(((float)(DFloat(SlimeSettings.QUALITY_PRESETS[q_idx_r], "vis_grass", 160.0f)) * 0.56f), 28.0f, 95.0f);
+                float raw_vis_grass_r = (((OS.GetName() == "Android") && (q_idx_r == 0)) ? 42.0f : (float)(DFloat(SlimeSettings.QUALITY_PRESETS[q_idx_r], "vis_grass", 160.0f)));
+                _active_grass_vis_end = clampf((raw_vis_grass_r * 0.56f), 22.0f, 95.0f);
             }
         }
         if ((!(Engine.IsEditorHint()) && (OS.GetName() == "Android")))
         {
             _build_cave();
+            _regionCenterCache.Clear();
+            _regionParticlesCache.Clear();
+            AndroidBuildProgress = 0.25f;
+            AndroidBuildStatus = "Building biomes & ocean...";
             _android_build_in_progress = true;
             _finish_android_rebuild(_android_build_gen, water_node, grass_node, wispy_node, trees_node, rocks_node, veg_node);
             return;
         }
+        if (boot != null) await boot.PaintPhase("Building biomes and water…");
         _build_cozy_biomes();
         VillageBuilder.ensure_dock_layout(this);
         if ((water_node != null))
         {
             _build_water_mesh(water_node);
         }
+        if (boot != null) await boot.PaintPhase("Scattering grass…");
         if ((grass_node != null))
         {
             grass_node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-            _build_grass_multimesh(grass_node);
+            if (boot != null) await BuildGrassMultimesh(grass_node, true, boot);
+            else _build_grass_multimesh(grass_node);
         }
+        if (boot != null) await boot.PaintPhase("Growing the meadows…");
         if ((wispy_node != null))
         {
             wispy_node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
             _build_grass_wispy_multimesh(wispy_node);
         }
+        if (boot != null) await boot.PaintPhase("Planting forests…");
         if ((trees_node != null))
         {
             _build_trees(trees_node);
         }
+        if (boot != null) await boot.PaintPhase("Placing rocks and flora…");
         if ((rocks_node != null))
         {
             _build_rocks(rocks_node);
@@ -1175,13 +1222,23 @@ public partial class TerrainScene : Node3D
             _build_vegetation(veg_node);
         }
         _build_mountain_fog();
-        _build_cave();
-        _build_village();
-        _build_landmarks();
+        if (boot != null) await BuildCave(boot);
+        else _build_cave();
+        if (boot != null) await boot.PaintPhase("Assembling Slimebrook village…");
+        if (boot != null) await BuildVillage(boot);
+        else _build_village();
+        if (boot != null) await boot.PaintPhase("Placing world landmarks…");
+        if (boot != null) await BuildLandmarks(boot);
+        else _build_landmarks();
+        _regionCenterCache.Clear();
+        _regionParticlesCache.Clear();
+        _update_region_distance_culling(true);
     }
 
     public async void _finish_android_rebuild(int build_gen, MeshInstance3D water_node, MultiMeshInstance3D grass_node, MultiMeshInstance3D wispy_node, Node3D trees_node, Node3D rocks_node, Node3D veg_node)
     {
+        AndroidBuildProgress = 0.34f;
+        AndroidBuildStatus = "Building biomes & ocean...";
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
         {
@@ -1193,6 +1250,8 @@ public partial class TerrainScene : Node3D
         {
             _build_water_mesh(water_node);
         }
+        AndroidBuildProgress = 0.46f;
+        AndroidBuildStatus = "Growing grass...";
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
         {
@@ -1203,6 +1262,8 @@ public partial class TerrainScene : Node3D
             grass_node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
             _build_grass_multimesh(grass_node);
         }
+        AndroidBuildProgress = 0.56f;
+        AndroidBuildStatus = "Growing meadow grass...";
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
         {
@@ -1213,6 +1274,8 @@ public partial class TerrainScene : Node3D
             wispy_node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
             _build_grass_wispy_multimesh(wispy_node);
         }
+        AndroidBuildProgress = 0.66f;
+        AndroidBuildStatus = "Planting forests...";
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
         {
@@ -1222,6 +1285,8 @@ public partial class TerrainScene : Node3D
         {
             _build_trees(trees_node);
         }
+        AndroidBuildProgress = 0.74f;
+        AndroidBuildStatus = "Placing rocks...";
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
         {
@@ -1231,6 +1296,8 @@ public partial class TerrainScene : Node3D
         {
             _build_rocks(rocks_node);
         }
+        AndroidBuildProgress = 0.80f;
+        AndroidBuildStatus = "Placing flora...";
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
         {
@@ -1240,30 +1307,160 @@ public partial class TerrainScene : Node3D
         {
             _build_vegetation(veg_node);
         }
+        AndroidBuildProgress = 0.86f;
+        AndroidBuildStatus = "Building atmosphere...";
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
         {
             return;
         }
         _build_mountain_fog();
+        AndroidBuildProgress = 0.90f;
+        AndroidBuildStatus = "Building village...";
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
+        {
+            return;
+        }
         _build_village();
+        AndroidBuildProgress = 0.95f;
+        AndroidBuildStatus = "Building landmarks...";
         await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
         if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
         {
             return;
         }
         _build_landmarks();
+        _regionCenterCache.Clear();
+        _regionParticlesCache.Clear();
+        _apply_android_performance_pass();
+        _update_region_distance_culling(true);
+        AndroidBuildProgress = 0.98f;
+        AndroidBuildStatus = "Warming up shaders...";
+        await _warmup_android_shaders();
+        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
+        {
+            return;
+        }
+        AndroidBuildProgress = 1.0f;
+        AndroidBuildStatus = "Ready!";
         _android_build_in_progress = false;
     }
 
+    private async Task _warmup_android_shaders()
+    {
+        if (!IsInsideTree() || DisplayServer.GetName() == "headless")
+        {
+            return;
+        }
+        List<Material> mats = new List<Material>();
+        void collectMat(Material m)
+        {
+            if (m != null && !mats.Contains(m))
+            {
+                mats.Add(m);
+            }
+        }
+        MeshInstance3D terrainMi = GetNodeOrNull("Terrain") as MeshInstance3D;
+        if (terrainMi != null)
+        {
+            collectMat(terrainMi.MaterialOverride);
+            if (terrainMi.Mesh != null && terrainMi.Mesh.GetSurfaceCount() > 0)
+            {
+                collectMat(terrainMi.GetActiveMaterial(0));
+            }
+        }
+        MeshInstance3D waterMi = GetNodeOrNull("Water") as MeshInstance3D;
+        if (waterMi != null)
+        {
+            collectMat(waterMi.MaterialOverride);
+            if (waterMi.Mesh != null && waterMi.Mesh.GetSurfaceCount() > 0)
+            {
+                collectMat(waterMi.GetActiveMaterial(0));
+            }
+        }
+        Node playerSlime = GetTree().GetFirstNodeInGroup("player_slime");
+        if (playerSlime != null)
+        {
+            MeshInstance3D bodyMi = playerSlime.GetNodeOrNull("Body") as MeshInstance3D;
+            if (bodyMi != null)
+            {
+                collectMat(bodyMi.MaterialOverride);
+            }
+        }
+        string[] extraShaders = new string[]
+        {
+            "res://terrain/terrain.gdshader",
+            "res://terrain/water.gdshader",
+            "res://terrain/cave_water.gdshader",
+            "res://terrain/cave_rock.gdshader",
+            "res://shaders/slime.gdshader",
+            "res://shaders/actor_matte.gdshader",
+            "res://terrain/tree_impostor.gdshader"
+        };
+        foreach (string shPath in extraShaders)
+        {
+            if (ResourceLoader.Exists(shPath))
+            {
+                Shader sh = GD.Load<Shader>(shPath);
+                if (sh != null)
+                {
+                    mats.Add(new ShaderMaterial { Shader = sh });
+                }
+            }
+        }
+        if (mats.Count == 0)
+        {
+            return;
+        }
+        SubViewport vp = new SubViewport
+        {
+            Name = "_ShaderWarmupVP",
+            Size = new Vector2I(32, 32),
+            OwnWorld3D = true,
+            RenderTargetUpdateMode = SubViewport.UpdateMode.Once
+        };
+        Camera3D cam = new Camera3D { Position = new Vector3(0.0f, 0.0f, 2.5f) };
+        DirectionalLight3D light = new DirectionalLight3D { RotationDegrees = new Vector3(-45.0f, 30.0f, 0.0f) };
+        vp.AddChild(cam);
+        vp.AddChild(light);
+        QuadMesh quad = new QuadMesh { Size = new Vector2(0.4f, 0.4f) };
+        for (int i = 0; i < mats.Count; i++)
+        {
+            MeshInstance3D card = new MeshInstance3D
+            {
+                Mesh = quad,
+                MaterialOverride = mats[i],
+                Position = new Vector3(((i % 4) - 1.5f) * 0.25f, ((i / 4) - 1.0f) * 0.25f, 0.0f)
+            };
+            vp.AddChild(card);
+        }
+        AddChild(vp);
+        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        if (IsInstanceValid(vp) && IsInsideTree())
+        {
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        if (IsInstanceValid(vp))
+        {
+            vp.QueueFree();
+        }
+    }
+
     public void _build_village()
+    {
+        BuildVillage(null).GetAwaiter().GetResult();
+    }
+
+    private async Task BuildVillage(DesktopWorldBoot boot)
     {
         if (Engine.IsEditorHint())
         {
             return;
         }
         Node v_reg = _ensure_region_node("VillageRegion", village_scene);
-        VillageBuilder.build_village(this, v_reg);
+        if (boot != null) await VillageBuilder.BuildVillagePhased(this, v_reg, boot);
+        else VillageBuilder.build_village(this, v_reg);
     }
 
     public Node _ensure_region_node(string node_name, PackedScene scene_res)
@@ -1299,10 +1496,16 @@ public partial class TerrainScene : Node3D
 
     public void _build_landmarks()
     {
+        BuildLandmarks(null).GetAwaiter().GetResult();
+    }
+
+    private async Task BuildLandmarks(DesktopWorldBoot boot)
+    {
         if (Engine.IsEditorHint())
         {
             return;
         }
+        if (boot != null) await boot.PaintPhase("Preparing the ancient crypt…");
         Node crypt_reg = _ensure_region_node("SkeletonCryptRegion", skeleton_crypt_scene);
         DungeonCaveBuilder skel_cave = (GetNodeOrNull("SkeletonDungeonCave") as DungeonCaveBuilder);
         if (((skel_cave == null) && (crypt_reg != null)))
@@ -1326,6 +1529,7 @@ public partial class TerrainScene : Node3D
         {
             skel_cave.Set("crypt_region", crypt_reg);
         }
+        if (boot != null) await boot.PaintPhase("Preparing the crags and waystones…");
         Node wolf_reg = _ensure_region_node("WolfCragRegion", wolf_crag_scene);
         Node waystones_reg = _ensure_region_node("WaystonesRegion", waystones_scene);
         Node rat_reg = _ensure_region_node("RatWarrenRegion", rat_warren_scene);
@@ -1335,11 +1539,19 @@ public partial class TerrainScene : Node3D
             terr_b = new TerritoryBuilder();
             terr_b.Name = "BeastTerritories";
             AddChild(terr_b);
-            terr_b.setup_territories(this, _spider_forest_trees, get_webwood_region(), wolf_reg, waystones_reg, rat_reg);
+            if (boot != null)
+                await terr_b.SetupTerritoriesPhased(this, _spider_forest_trees, get_webwood_region(), wolf_reg, waystones_reg, rat_reg, boot);
+            else
+                terr_b.setup_territories(this, _spider_forest_trees, get_webwood_region(), wolf_reg, waystones_reg, rat_reg);
         }
     }
 
     public void _build_cave()
+    {
+        BuildCave(null).GetAwaiter().GetResult();
+    }
+
+    private async Task BuildCave(DesktopWorldBoot boot)
     {
         CaveSystem cave_node = (GetNodeOrNull("Cave") as CaveSystem);
         if (!(enable_cave))
@@ -1364,7 +1576,8 @@ public partial class TerrainScene : Node3D
             cave_node.Name = "Cave";
             AddChild(cave_node);
         }
-        cave_node.rebuild_cave(this, terrain_seed, !(Engine.IsEditorHint()));
+        if (boot != null) await cave_node.RebuildCavePhased(this, terrain_seed, true, boot);
+        else cave_node.rebuild_cave(this, terrain_seed, !(Engine.IsEditorHint()));
     }
 
     public void _setup_noise()
@@ -1486,7 +1699,8 @@ public partial class TerrainScene : Node3D
                 float west_bias = (smoothstep(-120.0f, -480.0f, x) * smoothstep(-500.0f, 900.0f, z));
                 float mesa_env = clampf(((_noise.GetNoise2D(((x * 0.0015f) + 150.0f), ((z * 0.0015f) - 70.0f)) * 1.35f) + 0.25f), 0.0f, 1.0f);
                 float mesa_raw = (mesa_env * 3.2f);
-                float mesa_tier = (VFloat(floorf(mesa_raw)) + smoothstep(0.15f, 0.85f, (mesa_raw - VFloat(floorf(mesa_raw)))));
+                float mesa_floor = floorf(mesa_raw);
+                float mesa_tier = mesa_floor + smoothstep(0.15f, 0.85f, mesa_raw - mesa_floor);
                 highland_features += (((mesa_tier * 28.0f) * west_bias) * mesa_height_multiplier);
             }
             if ((x > 100.0f))
@@ -3391,6 +3605,11 @@ public partial class TerrainScene : Node3D
 
     public GDict _build_grass_pass_transforms(GArray pass_defs, int seed_offset, Vector2 skip_center = default, float skip_radius = -1.0f)
     {
+        return BuildGrassPass(pass_defs, seed_offset, skip_center, skip_radius, null).GetAwaiter().GetResult();
+    }
+
+    private async Task<GDict> BuildGrassPass(GArray pass_defs, int seed_offset, Vector2 skip_center, float skip_radius, DesktopWorldBoot boot)
+    {
         RandomNumberGenerator rng = new RandomNumberGenerator();
         rng.Seed = (ulong)((terrain_seed + seed_offset));
         List<Transform3D> common_xforms = new List<Transform3D>();
@@ -3425,6 +3644,7 @@ public partial class TerrainScene : Node3D
                 float ring_phase = (rng.Randf() * TAU);
                 for (int i = 0; i < count; i++)
                 {
+                    if (boot != null && (i & 63) == 0 && boot.ShouldYield) await boot.DrawAndYield();
                     if ((((common_xforms.Count + wispy_xforms.Count)) >= pass_cap))
                     {
                         break;
@@ -3515,16 +3735,26 @@ public partial class TerrainScene : Node3D
 
     public GDict build_dynamic_grass_data(Vector2 center = default)
     {
+        return BuildDynamicGrass(center, null).GetAwaiter().GetResult();
+    }
+
+    private async Task<GDict> BuildDynamicGrass(Vector2 center, DesktopWorldBoot boot)
+    {
         int target_total = (Engine.IsEditorHint() ? editor_grass_count : grass_count);
         if ((target_total <= 0))
         {
             return new GDict { { "common", new GArray() }, { "wispy", new GArray() } };
         }
         float pass_r = _compute_dynamic_grass_radius(target_total);
-        return _build_grass_pass_transforms(new GArray { new GArray { center, pass_r, target_total, 0.0f } }, 77);
+        return await BuildGrassPass(new GArray { new GArray { center, pass_r, target_total, 0.0f } }, 77, default, -1, boot);
     }
 
     public GDict build_regional_grass_data()
+    {
+        return BuildRegionalGrass(null).GetAwaiter().GetResult();
+    }
+
+    private async Task<GDict> BuildRegionalGrass(DesktopWorldBoot boot)
     {
         GDict empty_res = new GDict { { "common", new GArray() }, { "wispy", new GArray() } };
         if ((Engine.IsEditorHint() || (grass_count <= 0)))
@@ -3557,7 +3787,7 @@ public partial class TerrainScene : Node3D
                 }
             }
         }
-        GDict reg_res = _build_grass_pass_transforms(_get_regional_pass_defs(), 177);
+        GDict reg_res = await BuildGrassPass(_get_regional_pass_defs(), 177, default, -1, boot);
         _cached_regional_grass_data = reg_res;
         _cached_regional_grass_sig = reg_sig;
         string dir_abs = ProjectSettings.GlobalizePath(reg_path.GetBaseDir());
@@ -3814,6 +4044,11 @@ public partial class TerrainScene : Node3D
 
     public void _build_grass_multimesh(MultiMeshInstance3D grass_node, bool rebuild_regional = true)
     {
+        BuildGrassMultimesh(grass_node, rebuild_regional, null).GetAwaiter().GetResult();
+    }
+
+    private async Task BuildGrassMultimesh(MultiMeshInstance3D grass_node, bool rebuild_regional, DesktopWorldBoot boot)
+    {
         if ((Engine.IsEditorHint() && !(preview_grass_in_editor)))
         {
             grass_node.Multimesh = null;
@@ -3827,13 +4062,13 @@ public partial class TerrainScene : Node3D
         float eff_vis = _get_effective_grass_vis_end();
         if (rebuild_regional)
         {
-            GDict reg_data = build_regional_grass_data();
+            GDict reg_data = await BuildRegionalGrass(boot);
             List<Transform3D> reg_xforms = GArrayToList<Transform3D>(VArr(DGet(reg_data, "common", ToGArray(new List<Transform3D>()))));
             _build_chunked_multimeshes(grass_node, _get_grass_mesh(), ToGArray(reg_xforms), eff_vis, grass_visibility_margin, GeometryInstance3D.ShadowCastingSetting.Off, _grass_mat, 32.0f, 2.0f, "RegChunk_");
         }
         if ((((_cached_grass_data.Count == 0) || (_cached_grass_count != grass_count)) || (_cached_grass_center != _grass_center)))
         {
-            _cached_grass_data = build_dynamic_grass_data(_grass_center);
+            _cached_grass_data = await BuildDynamicGrass(_grass_center, boot);
             _cached_grass_count = grass_count;
             _cached_grass_center = _grass_center;
         }
@@ -4016,6 +4251,15 @@ public partial class TerrainScene : Node3D
         {
             return;
         }
+        if (!_android_build_in_progress)
+        {
+            _regionCullAccum += delta;
+            if (_regionCullAccum >= 0.4f)
+            {
+                _regionCullAccum = 0.0f;
+                _update_region_distance_culling(false);
+            }
+        }
         if ((_grass_holder_ref == null))
         {
             _grass_holder_ref = (GetNodeOrNull("Grass") as Node3D);
@@ -4108,6 +4352,243 @@ public partial class TerrainScene : Node3D
                 _grass_worker_center = p_xz;
                 _grass_worker_res = new GDict();
                 _grass_worker_task_id = (int)(WorkerThreadPool.AddTask(Callable.From(() => _grass_recenter_worker(p_xz)), false, "GrassRecenter"));
+            }
+        }
+    }
+
+    private void _apply_android_performance_pass()
+    {
+        if (Engine.IsEditorHint() || OS.GetName() != "Android")
+        {
+            return;
+        }
+        var stack = new Stack<Node>();
+        stack.Push(this);
+        while (stack.Count > 0)
+        {
+            Node cur = stack.Pop();
+            if (cur is Light3D l)
+            {
+                l.ShadowEnabled = false;
+            }
+            foreach (Node ch in cur.GetChildren())
+            {
+                stack.Push(ch);
+            }
+        }
+        Viewport vp = GetViewport();
+        Camera3D cam = vp?.GetCamera3D();
+        if (cam != null)
+        {
+            cam.Far = minf(cam.Far, 900.0f);
+        }
+        SlimeSettings st = SlimeSettings.get_or_create();
+        st?._apply_terrain_visibility_ranges(this, st.get_quality_preset());
+        _androidPerfApplied = true;
+    }
+
+    private Vector2 _compute_node_xz_center(Node3D node)
+    {
+        ulong iid = node.GetInstanceId();
+        if (_regionCenterCache.TryGetValue(iid, out Vector2 cached))
+        {
+            return cached;
+        }
+        Vector2 center;
+        string nname = node.Name.ToString();
+        if (nname == "AlpineHotSprings")
+        {
+            center = WorldLandmarks.ALPINE_HOTSPRING_CENTER;
+        }
+        else if (nname == "AmberMesaOasis")
+        {
+            center = WorldLandmarks.MESA_OASIS_CENTER;
+        }
+        else if (nname == "ShipwreckCove" && WorldLandmarks.shipwreck_cove_xz.LengthSquared() > 1.0f)
+        {
+            center = WorldLandmarks.shipwreck_cove_xz;
+        }
+        else
+        {
+            Vector2 sumXz = Vector2.Zero;
+            int count = 0;
+            var q = new Queue<(Node n, int depth)>();
+            q.Enqueue((node, 0));
+            while (q.Count > 0 && count < 24)
+            {
+                var (cur, depth) = q.Dequeue();
+                if (cur != node && cur is Node3D c3d)
+                {
+                    Vector3 gp = c3d.GlobalPosition;
+                    var xz = new Vector2(gp.X, gp.Z);
+                    if (xz.LengthSquared() > 1.0f)
+                    {
+                        sumXz += xz;
+                        count += 1;
+                    }
+                }
+                if (depth < 3)
+                {
+                    foreach (Node ch in cur.GetChildren())
+                    {
+                        q.Enqueue((ch, depth + 1));
+                    }
+                }
+            }
+            if (count > 0)
+            {
+                center = sumXz / (float)count;
+            }
+            else
+            {
+                Vector3 ngp = node.GlobalPosition;
+                center = new Vector2(ngp.X, ngp.Z);
+            }
+        }
+        _regionCenterCache[iid] = center;
+        return center;
+    }
+
+    private static void _toggle_region_hysteresis(Node node, Vector2 pXz, Vector2 centerXz, float showR, bool force)
+    {
+        if (node is not Node3D n3)
+        {
+            return;
+        }
+        float dist = pXz.DistanceTo(centerXz);
+        if (force)
+        {
+            n3.Visible = (dist <= showR);
+        }
+        else if (n3.Visible)
+        {
+            if (dist > showR + 40.0f)
+            {
+                n3.Visible = false;
+            }
+        }
+        else if (dist <= showR)
+        {
+            n3.Visible = true;
+        }
+    }
+
+    private List<GpuParticles3D> _get_region_particles(Node node)
+    {
+        ulong iid = node.GetInstanceId();
+        if (_regionParticlesCache.TryGetValue(iid, out List<GpuParticles3D> list))
+        {
+            return list;
+        }
+        list = new List<GpuParticles3D>();
+        var stack = new Stack<Node>();
+        stack.Push(node);
+        while (stack.Count > 0)
+        {
+            Node cur = stack.Pop();
+            if (cur is GpuParticles3D gp && !gp.OneShot)
+            {
+                list.Add(gp);
+            }
+            foreach (Node ch in cur.GetChildren())
+            {
+                stack.Push(ch);
+            }
+        }
+        _regionParticlesCache[iid] = list;
+        return list;
+    }
+
+    private void _toggle_region_particles_hysteresis(Node node, Vector2 pXz, Vector2 centerXz, float showR, bool force)
+    {
+        List<GpuParticles3D> list = _get_region_particles(node);
+        if (list.Count == 0)
+        {
+            return;
+        }
+        float dist = pXz.DistanceTo(centerXz);
+        bool firstEmit = list[0].Emitting;
+        bool want = force ? (dist <= showR) : (firstEmit ? (dist <= showR + 40.0f) : (dist <= showR));
+        if (!force && want == firstEmit)
+        {
+            return;
+        }
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (is_instance_valid(list[i]))
+            {
+                list[i].Emitting = want;
+            }
+        }
+    }
+
+    private void _update_region_distance_culling(bool force = false)
+    {
+        if (Engine.IsEditorHint())
+        {
+            return;
+        }
+        bool isAndroid = (OS.GetName() == "Android");
+        Vector2 pXz = new Vector2(-101.71f, -84.55f);
+        if (_player_ref != null && is_instance_valid(_player_ref))
+        {
+            pXz = new Vector2(_player_ref.GlobalPosition.X, _player_ref.GlobalPosition.Z);
+        }
+        else if (GetParent() != null)
+        {
+            Node3D sl = GetParent().GetNodeOrNull<Node3D>("Slime");
+            if (sl != null)
+            {
+                pXz = new Vector2(sl.GlobalPosition.X, sl.GlobalPosition.Z);
+            }
+        }
+
+        // Underground regions: 100% invisible from far away on both Desktop & Android
+        Node skelN = GetNodeOrNull("SkeletonCryptRegion");
+        if (skelN != null) _toggle_region_hysteresis(skelN, pXz, WorldLandmarks.SKEL_CAVE_MOUTH, 300.0f, force);
+        Node ratN = GetNodeOrNull("RatWarrenRegion");
+        if (ratN != null) _toggle_region_hysteresis(ratN, pXz, WorldLandmarks.RAT_WARREN_MOUTH, 300.0f, force);
+        Node caveN = GetNodeOrNull("Cave");
+        if (caveN != null) _toggle_region_hysteresis(caveN, pXz, new Vector2(-100.0f, -85.0f), 420.0f, force);
+
+        // Above-ground regions: full subtree cull on Android; only gate distant particles on Desktop to keep silhouettes intact
+        Node villageN = GetNodeOrNull("Village");
+        Node villageReg = GetNodeOrNull("VillageRegion");
+        if (isAndroid)
+        {
+            if (villageN != null) _toggle_region_hysteresis(villageN, pXz, new Vector2(600.0f, 2260.0f), 420.0f, force);
+            if (villageReg != null) _toggle_region_hysteresis(villageReg, pXz, new Vector2(600.0f, 2260.0f), 420.0f, force);
+        }
+        else
+        {
+            if (villageN != null) _toggle_region_particles_hysteresis(villageN, pXz, new Vector2(600.0f, 2260.0f), 360.0f, force);
+        }
+
+        Node cozyN = GetNodeOrNull("CozyBiomes");
+        if (cozyN != null)
+        {
+            foreach (Node ch in cozyN.GetChildren())
+            {
+                if (ch is Node3D ch3d && ch.Name != "CozyBiomesColliders")
+                {
+                    Vector2 c = _compute_node_xz_center(ch3d);
+                    if (isAndroid) _toggle_region_hysteresis(ch3d, pXz, c, 360.0f, force);
+                    else _toggle_region_particles_hysteresis(ch3d, pXz, c, 360.0f, force);
+                }
+            }
+        }
+
+        Node beastN = GetNodeOrNull("BeastTerritories");
+        if (beastN != null)
+        {
+            foreach (Node ch in beastN.GetChildren())
+            {
+                if (ch is Node3D ch3d)
+                {
+                    Vector2 c = _compute_node_xz_center(ch3d);
+                    if (isAndroid) _toggle_region_hysteresis(ch3d, pXz, c, 360.0f, force);
+                    else _toggle_region_particles_hysteresis(ch3d, pXz, c, 360.0f, force);
+                }
             }
         }
     }

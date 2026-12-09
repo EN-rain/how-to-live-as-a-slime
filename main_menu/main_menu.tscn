@@ -2,6 +2,16 @@
 
 [ext_resource type="Script" path="res://main_menu/MainMenu.cs" id="1_menu_script"]
 
+[ext_resource type="Theme" path="res://ui/field_notes.tres" id="2_theme"]
+[ext_resource type="FontFile" path="res://assets/fonts/FredokaOne-Regular.ttf" id="3_display"]
+[ext_resource type="Texture2D" path="res://main_menu/art/meadow.webp" id="4_plate"]
+[ext_resource type="Theme" path="res://main_menu/meadow_actions.tres" id="5_actions"]
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_pocket"]
+atlas = ExtResource("4_plate")
+region = Rect2(150, 240, 1020, 610)
+filter_clip = true
+
 [node name="MainMenu" type="Control" node_paths=PackedStringArray("play_btn", "guide_btn", "settings_btn", "credits_btn", "quit_btn", "sheet_holder", "guide_card", "settings_card", "credits_card", "guide_tab_bar", "guide_pages_container", "controls_binding_grid", "gate_width_slider", "gate_width_val_lbl", "gate_status_lbl", "settings_tab_bar", "settings_pages_container", "settings_reset_btn", "win_mode_opt", "res_opt", "vsync_chk", "fps_opt", "ui_scale_slider", "ui_scale_val", "preset_opt", "msaa_opt", "shadow_opt", "grass_slider", "grass_val", "jiggle_slider", "jiggle_val", "master_vol_slider", "master_vol_val", "music_vol_slider", "music_vol_val", "sfx_vol_slider", "sfx_vol_val", "ui_vol_slider", "ui_vol_val", "mute_unfocused_chk", "sens_slider", "sens_val", "zoom_slider", "zoom_val", "invert_y_chk", "rebind_container", "reduce_motion_chk", "high_contrast_chk", "text_scale_slider", "text_scale_val", "night_mode_chk", "hud_hints_chk", "quit_modal_bg", "quit_stay_btn", "quit_confirm_btn", "loading_overlay", "loading_bar", "loading_status_lbl")]
 layout_mode = 3
 anchors_preset = 15
@@ -9,15 +19,16 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
+theme = ExtResource("2_theme")
 script = ExtResource("1_menu_script")
 loading_overlay = NodePath("LoadingOverlay")
 loading_bar = NodePath("LoadingOverlay/Center/VBox/ProgressBar")
 loading_status_lbl = NodePath("LoadingOverlay/Center/VBox/StatusLabel")
 play_btn = NodePath("MainMargin/MainLayout/LeftMenu/NavButtons/PlayButton")
-guide_btn = NodePath("MainMargin/MainLayout/LeftMenu/NavButtons/GuideButton")
-settings_btn = NodePath("MainMargin/MainLayout/LeftMenu/NavButtons/SettingsButton")
-credits_btn = NodePath("MainMargin/MainLayout/LeftMenu/NavButtons/CreditsButton")
-quit_btn = NodePath("MainMargin/MainLayout/LeftMenu/NavButtons/QuitButton")
+guide_btn = NodePath("MainMargin/MainLayout/LeftMenu/NavButtons/Utilities/GuideButton")
+settings_btn = NodePath("MainMargin/MainLayout/LeftMenu/NavButtons/Utilities/SettingsButton")
+credits_btn = NodePath("MainMargin/MainLayout/LeftMenu/NavButtons/Footer/CreditsButton")
+quit_btn = NodePath("MainMargin/MainLayout/LeftMenu/NavButtons/Footer/QuitButton")
 sheet_holder = NodePath("MainMargin/MainLayout/SheetHolder")
 guide_card = NodePath("MainMargin/MainLayout/SheetHolder/GuideCard")
 settings_card = NodePath("MainMargin/MainLayout/SheetHolder/SettingsCard")
@@ -77,7 +88,7 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
-color = Color(0.08, 0.09, 0.12, 1)
+color = Color(0.964706, 0.952941, 0.874510, 1)
 
 [node name="MainMargin" type="MarginContainer" parent="."]
 layout_mode = 1
@@ -86,67 +97,110 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-theme_override_constants/margin_left = 60
-theme_override_constants/margin_top = 40
-theme_override_constants/margin_right = 60
-theme_override_constants/margin_bottom = 40
+theme_override_constants/margin_left = 64
+theme_override_constants/margin_top = 36
+theme_override_constants/margin_right = 36
+theme_override_constants/margin_bottom = 36
 
 [node name="MainLayout" type="HBoxContainer" parent="MainMargin"]
 layout_mode = 2
-theme_override_constants/separation = 50
+theme_override_constants/separation = 10
 
 [node name="LeftMenu" type="VBoxContainer" parent="MainMargin/MainLayout"]
-custom_minimum_size = Vector2(320, 0)
+custom_minimum_size = Vector2(365, 0)
 layout_mode = 2
 alignment = 1
-theme_override_constants/separation = 16
+theme = ExtResource("5_actions")
+theme_override_constants/separation = 12
 
-[node name="GameTitle" type="Label" parent="MainMargin/MainLayout/LeftMenu"]
+[node name="PocketMeadow" type="TextureRect" parent="MainMargin/MainLayout/LeftMenu"]
+visible = false
+custom_minimum_size = Vector2(0, 134)
 layout_mode = 2
-theme_override_font_sizes/font_size = 28
-text = "How to Live as a Slime"
+mouse_filter = 2
+texture = SubResource("AtlasTexture_pocket")
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Lockup" type="VBoxContainer" parent="MainMargin/MainLayout/LeftMenu"]
+layout_mode = 2
+theme_override_constants/separation = -7
+mouse_filter = 2
+
+[node name="GameTitle" type="Label" parent="MainMargin/MainLayout/LeftMenu/Lockup"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_fonts/font = ExtResource("3_display")
+theme_override_font_sizes/font_size = 60
+theme_override_colors/font_color = Color(0.12, 0.24, 0.20, 1)
+text = "How to Live"
+
+[node name="SlimeTitle" type="Label" parent="MainMargin/MainLayout/LeftMenu/Lockup"]
+layout_mode = 2
+mouse_filter = 2
+theme_override_fonts/font = ExtResource("3_display")
+theme_override_font_sizes/font_size = 74
+theme_override_colors/font_color = Color(0.09, 0.35, 0.47, 1)
+text = "as a Slime"
 
 [node name="Subtitle" type="Label" parent="MainMargin/MainLayout/LeftMenu"]
 layout_mode = 2
-theme_override_colors/font_color = Color(0.65, 0.7, 0.75, 1)
-theme_override_font_sizes/font_size = 14
-text = "Soft-Body Sandbox"
-
-[node name="Divider" type="HSeparator" parent="MainMargin/MainLayout/LeftMenu"]
-layout_mode = 2
+theme_override_colors/font_color = Color(0.25, 0.35, 0.29, 1)
+theme_override_font_sizes/font_size = 18
+text = "A soft-body sandbox"
 
 [node name="NavButtons" type="VBoxContainer" parent="MainMargin/MainLayout/LeftMenu"]
 layout_mode = 2
 theme_override_constants/separation = 10
 
 [node name="PlayButton" type="Button" parent="MainMargin/MainLayout/LeftMenu/NavButtons"]
-custom_minimum_size = Vector2(0, 40)
+custom_minimum_size = Vector2(0, 58)
 layout_mode = 2
+theme_type_variation = &"MeadowPlay"
 text = "Play"
 
-[node name="GuideButton" type="Button" parent="MainMargin/MainLayout/LeftMenu/NavButtons"]
-custom_minimum_size = Vector2(0, 36)
+[node name="Utilities" type="HBoxContainer" parent="MainMargin/MainLayout/LeftMenu/NavButtons"]
 layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="GuideButton" type="Button" parent="MainMargin/MainLayout/LeftMenu/NavButtons/Utilities"]
+custom_minimum_size = Vector2(0, 45)
+layout_mode = 2
+size_flags_horizontal = 3
 text = "How to Play"
 
-[node name="SettingsButton" type="Button" parent="MainMargin/MainLayout/LeftMenu/NavButtons"]
-custom_minimum_size = Vector2(0, 36)
+[node name="SettingsButton" type="Button" parent="MainMargin/MainLayout/LeftMenu/NavButtons/Utilities"]
+custom_minimum_size = Vector2(0, 45)
 layout_mode = 2
+size_flags_horizontal = 3
 text = "Settings"
 
-[node name="CreditsButton" type="Button" parent="MainMargin/MainLayout/LeftMenu/NavButtons"]
-custom_minimum_size = Vector2(0, 36)
+[node name="Footer" type="HBoxContainer" parent="MainMargin/MainLayout/LeftMenu/NavButtons"]
 layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="CreditsButton" type="Button" parent="MainMargin/MainLayout/LeftMenu/NavButtons/Footer"]
+layout_mode = 2
+theme_type_variation = &"MeadowQuiet"
 text = "Credits"
 
-[node name="QuitButton" type="Button" parent="MainMargin/MainLayout/LeftMenu/NavButtons"]
-custom_minimum_size = Vector2(0, 36)
+[node name="QuitButton" type="Button" parent="MainMargin/MainLayout/LeftMenu/NavButtons/Footer"]
 layout_mode = 2
+theme_type_variation = &"MeadowQuiet"
 text = "Quit"
 
 [node name="SheetHolder" type="Control" parent="MainMargin/MainLayout"]
 layout_mode = 2
 size_flags_horizontal = 3
+
+[node name="FieldPlate" type="TextureRect" parent="MainMargin/MainLayout/SheetHolder"]
+layout_mode = 1
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+texture = ExtResource("4_plate")
+expand_mode = 1
+stretch_mode = 5
 
 [node name="GuideCard" type="PanelContainer" parent="MainMargin/MainLayout/SheetHolder"]
 visible = false
@@ -335,9 +389,11 @@ text = "Close"
 [node name="Sep" type="HSeparator" parent="MainMargin/MainLayout/SheetHolder/SettingsCard/VBox"]
 layout_mode = 2
 
-[node name="TabBar" type="HBoxContainer" parent="MainMargin/MainLayout/SheetHolder/SettingsCard/VBox"]
+[node name="TabBar" type="GridContainer" parent="MainMargin/MainLayout/SheetHolder/SettingsCard/VBox"]
 layout_mode = 2
-theme_override_constants/separation = 6
+theme_override_constants/h_separation = 6
+theme_override_constants/v_separation = 6
+columns = 6
 
 [node name="Tab0" type="Button" parent="MainMargin/MainLayout/SheetHolder/SettingsCard/VBox/TabBar"]
 layout_mode = 2

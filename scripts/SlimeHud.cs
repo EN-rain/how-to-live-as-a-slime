@@ -126,21 +126,93 @@ public partial class SlimeHud : Control
     public VirtualJoystick _joystick;
     public Button _jump_btn;
     public Button _run_btn;
+    private Control _androidLoadOverlay;
+    private ProgressBar _androidLoadBar;
+    private Label _androidLoadLbl;
+    private int _androidLoadSettleFrames = 0;
+    private Label _weatherNote;
+    private double _nextWeatherRead;
+    private Control _fieldHud;
+    private Control _hintCard;
+    private bool _wantsHint = true;
+    private readonly List<GridContainer> _destinationGrids = new();
+
+    private void BuildFieldCard(HFlowContainer row)
+    {
+        _env_pill = new PanelContainer { Name = "LocationCard", ThemeTypeVariation = "FieldBadge",
+            MouseFilter = MouseFilterEnum.Ignore };
+        row.AddChild(_env_pill);
+        var stack = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        stack.AddThemeConstantOverride("separation", 0);
+        _env_pill.AddChild(stack);
+        var caption = new Label { Text = "Location" };
+        caption.AddThemeColorOverride("font_color", new Color("c7dca7"));
+        caption.AddThemeFontSizeOverride("font_size", 11);
+        stack.AddChild(caption);
+        _env_line = new Label { Text = "Exploring", MouseFilter = MouseFilterEnum.Ignore };
+        _env_line.AddThemeFontOverride("font", GD.Load<Font>("res://assets/fonts/FredokaOne-Regular.ttf"));
+        _env_line.AddThemeFontSizeOverride("font_size", 20);
+        stack.AddChild(_env_line);
+        _weatherNote = new Label { Visible = false, MouseFilter = MouseFilterEnum.Ignore };
+        _weatherNote.AddThemeColorOverride("font_color", new Color("d6e7da"));
+        _weatherNote.AddThemeFontSizeOverride("font_size", 13);
+        stack.AddChild(_weatherNote);
+    }
+
+    private void ReadFieldWeather()
+    {
+        if (Time.GetTicksMsec() < _nextWeatherRead) return;
+        _nextWeatherRead = Time.GetTicksMsec() + 650;
+        if (_time_weather == null || !IsInstanceValid(_time_weather))
+            _time_weather = GetTree().GetFirstNodeInGroup("world_time_weather");
+        if (_time_weather is not WorldTimeWeather sky) return;
+        if (_desktopSkyDial)
+        {
+            SetSkyWeather(sky);
+            return;
+        }
+        _weatherNote.Text = sky.get_hour_minute_string() + "   /   " + sky.get_weather_label();
+        _weatherNote.Visible = true;
+    }
+
+    private void RefreshFieldHints()
+    {
+        if (_hintCard == null) return;
+        var settings = SlimeSettings.get_or_create();
+        if (_desktopSkyDial)
+        {
+            UpdateCornerBindings(settings);
+            _hintCard.Visible = _wantsHint && Size.X >= 580 && Size.Y >= 330;
+            LayoutSkyDial();
+            return;
+        }
+        bool touch = DisplayServer.IsTouchscreenAvailable();
+        _hint.Text = touch ? "Hold jump to spring higher." :
+            "Hold " + (settings?.get_action_primary_label("jump") ?? "Space") + " to charge a jump.";
+        _hintCard.Visible = _wantsHint && Size.X >= 800 && Size.Y >= 470;
+    }
+
+    private bool _diedConnected = false;
 
     public override void _Ready()
     {
         AddToGroup("hud");
         SetAnchorsPreset(Control.LayoutPreset.FullRect);
         MouseFilter = Control.MouseFilterEnum.Ignore;
-        HFlowContainer row = new HFlowContainer();
+        _desktopSkyDial = SkyDialSkin.Desktop;
+        Theme = _desktopSkyDial ? SkyDialSkin.DesktopTheme() : GD.Load<Theme>("res://ui/field_notes.tres");
+        HFlowContainer row = new HFlowContainer { Name = "FieldHud" };
+        _fieldHud = row;
         row.MouseFilter = Control.MouseFilterEnum.Ignore;
         row.AddThemeConstantOverride("h_separation", h_separation);
         row.AddThemeConstantOverride("v_separation", v_separation);
         row.SetAnchorsPreset(Control.LayoutPreset.TopWide);
         row.OffsetLeft = hud_padding_left;
-        row.OffsetTop = hud_padding_top;
-        row.OffsetRight = -hud_padding_left;
+        row.OffsetTop = _desktopSkyDial ? 100 : hud_padding_top;
+        row.OffsetRight = _desktopSkyDial ? -236 : -74;
         AddChild(row);
+        if (_desktopSkyDial) BuildSkyDial();
+        else BuildFieldCard(row);
         _stat = _make_pill(stat_color);
         ((CanvasItem)_stat.GetParent()).Visible = false;
         row.AddChild(_stat.GetParent());
@@ -148,14 +220,33 @@ public partial class SlimeHud : Control
         _perf_line.Text = "FPS --  ·  CPU --%";
         _perf_pill = (_perf_line.GetParent() as PanelContainer);
         row.AddChild(_perf_pill);
-        _env_line = _make_pill(new Color("f4dca4"));
-        _env_line.Text = "Crystal Cave Interior";
-        _env_pill = (_env_line.GetParent() as PanelContainer);
-        row.AddChild(_env_pill);
-        _hint = _make_pill(hint_color);
-        _hint.Text = hint_text;
-        ((CanvasItem)_hint.GetParent()).Visible = false;
-        row.AddChild(_hint.GetParent());
+        _perf_pill.Visible = debug_posture;
+        if (!_desktopSkyDial)
+        {
+            _hint = _make_pill(new Color("e3edce"));
+            _hintCard = (Control)_hint.GetParent();
+            _hintCard.Name = "FieldTip";
+            _hintCard.SetAnchorsPreset(LayoutPreset.CenterBottom);
+            _hintCard.GrowHorizontal = GrowDirection.Both;
+            _hintCard.GrowVertical = GrowDirection.Begin;
+            _hintCard.OffsetTop = -43;
+            _hintCard.OffsetBottom = -15;
+            AddChild(_hintCard);
+        }
+        var settings = SlimeSettings.get_or_create();
+        _wantsHint = settings == null || VBool(settings.get_value("gameplay", "show_hud_hints", true));
+        RefreshFieldHints();
+        Resized += RefreshFieldHints;
+        if (_desktopSkyDial && settings != null)
+        {
+            var onBindingChanged = Callable.From(RefreshFieldHints);
+            settings.Connect("keybindings_changed", onBindingChanged);
+            TreeExiting += () =>
+            {
+                if (IsInstanceValid(settings) && settings.IsConnected("keybindings_changed", onBindingChanged))
+                    settings.Disconnect("keybindings_changed", onBindingChanged);
+            };
+        }
         _menu_btn = _make_menu_pill_button("Menu · Teleport (Esc)");
         _menu_btn.Pressed += () => { _set_menu_open(!(_menu_open)); };
         _menu_btn.Visible = false;
@@ -170,20 +261,85 @@ public partial class SlimeHud : Control
         row.AddChild(_debug_pill);
         _toast_line = _make_pill(new Color(0.62f, 0.96f, 1.0f));
         _toast_pill = (_toast_line.GetParent() as PanelContainer);
+        if (_desktopSkyDial)
+        {
+            _toast_pill.Name = "WorldToast";
+            _toast_pill.AddThemeStyleboxOverride("panel", SkyDialSkin.Paint("action-brush", Colors.White, 16, 6));
+            SkyDialSkin.Title(_toast_line, SkyDialSkin.Cream, true);
+        }
         _toast_pill.Visible = false;
         row.AddChild(_toast_pill);
         _build_death_ui();
-        _build_pause_menu_ui();
+        // The desktop startup carrier holds all input until actual dock/destination metadata is available.
+        if (DesktopWorldBoot.For(GetParent()) == null) _build_pause_menu_ui();
         _build_mobile_and_settings_hud();
+        if (OS.GetName() == "Android")
+        {
+            if (_terrain_node == null)
+            {
+                if (GetTree()?.CurrentScene != null)
+                {
+                    _terrain_node = GetTree().CurrentScene.GetNodeOrNull("TerrainScene");
+                }
+                if (_terrain_node == null && GetParent()?.GetParent() != null)
+                {
+                    _terrain_node = GetParent().GetParent().GetNodeOrNull("TerrainScene");
+                }
+            }
+            if (_terrain_node is TerrainScene ts && ts._android_build_in_progress)
+            {
+                _build_android_load_overlay(ts);
+            }
+        }
         if ((((slime != null) && is_instance_valid(slime)) && slime.HasSignal("died")))
         {
             if (!(slime.IsConnected("died", new Callable(this, "_on_slime_died"))))
             {
                 slime.Connect("died", new Callable(this, "_on_slime_died"));
             }
+            _diedConnected = true;
         }
         _prev_pframe = (int)(Engine.GetPhysicsFrames());
         CallDeferred("_ensure_debug_mesh");
+    }
+
+    private void _build_android_load_overlay(TerrainScene ts)
+    {
+        var bg = new ColorRect
+        {
+            Name = "AndroidLoadOverlay",
+            Color = new Color(0.11f, 0.11f, 0.12f, 1.0f),
+            MouseFilter = Control.MouseFilterEnum.Stop,
+        };
+        bg.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        AddChild(bg);
+        _androidLoadOverlay = bg;
+
+        var center = new CenterContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        center.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        bg.AddChild(center);
+
+        var vbox = new VBoxContainer();
+        vbox.AddThemeConstantOverride("separation", 12);
+        center.AddChild(vbox);
+
+        _androidLoadLbl = new Label
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Text = ts.AndroidBuildStatus,
+        };
+        _androidLoadLbl.AddThemeFontSizeOverride("font_size", 20);
+        vbox.AddChild(_androidLoadLbl);
+
+        _androidLoadBar = new ProgressBar
+        {
+            MinValue = 0.0,
+            MaxValue = 100.0,
+            Value = Mathf.Clamp(ts.AndroidBuildProgress * 100.0f, 0.0f, 100.0f),
+            CustomMinimumSize = new Vector2(360.0f, 26.0f),
+        };
+        vbox.AddChild(_androidLoadBar);
+        _androidLoadSettleFrames = 0;
     }
 
     public void _on_slime_died(string _reason)
@@ -302,6 +458,7 @@ public partial class SlimeHud : Control
             {
                 _btn_exit.Pressed += _on_exit_pressed;
             }
+            SetSkyDeathStyle(loaded_center);
             return;
         }
         CenterContainer center = new CenterContainer();
@@ -454,7 +611,7 @@ public partial class SlimeHud : Control
             return;
         }
         _toast_line.Text = msg;
-        _toast_line.AddThemeColorOverride("font_color", color);
+        _toast_line.AddThemeColorOverride("font_color", color.A > 0.0f ? color : new Color("ecf0c9"));
         _toast_pill.Modulate = new Color(1.0f, 1.0f, 1.0f, 1.0f);
         _toast_pill.Visible = true;
         _toast_timer = maxf(duration, 0.25f);
@@ -465,8 +622,11 @@ public partial class SlimeHud : Control
         PanelContainer panel = new PanelContainer();
         panel.MouseFilter = Control.MouseFilterEnum.Ignore;
         StyleBoxFlat box = new StyleBoxFlat();
-        box.BgColor = new Color(0.0f, 0.0f, 0.0f, 0.0f);
-        box.ContentMarginLeft = 4.0f;
+        box.BgColor = new Color("19332feb");
+        box.BorderColor = new Color("709480");
+        box.SetBorderWidthAll(1);
+        box.SetCornerRadiusAll(9);
+        box.ContentMarginLeft = 10.0f;
         box.ContentMarginRight = 8.0f;
         box.ContentMarginTop = 2.0f;
         box.ContentMarginBottom = 2.0f;
@@ -494,6 +654,7 @@ public partial class SlimeHud : Control
         {
             debug_posture = !(debug_posture);
             _debug_pill.Visible = debug_posture;
+            _perf_pill.Visible = debug_posture;
             _stat_accum_dt = 0.2f;
             if ((!(debug_posture) && (_dbg_im != null)))
             {
@@ -568,7 +729,8 @@ public partial class SlimeHud : Control
     {
         if (((_hint != null) && (_hint.GetParent() != null)))
         {
-            ((CanvasItem)_hint.GetParent()).Visible = is_visible;
+            _wantsHint = is_visible;
+            RefreshFieldHints();
         }
     }
 
@@ -659,7 +821,7 @@ public partial class SlimeHud : Control
         {
             passage = "LATCHED";
         }
-        string txt = FormatArgs("frame p50 %.1f p95 %.1f p99 %.1f ms · phys p50 %.1f p95 %.1f p99 %.1f ms\nset %d cast %d int %d rest %d bake %d rebuild %d /tick · clones %d · objs %d · %s · sq %.2f liq %.2f h %.2f", _percentile(_frames_ms, 0.5f), _percentile(_frames_ms, 0.95f), _percentile(_frames_ms, 0.99f), _percentile(_phys_ms, 0.5f), _percentile(_phys_ms, 0.95f), _percentile(_phys_ms, 0.99f), (int)(round(VFloat(_rates[2]))), (int)(round(VFloat(_rates[3]))), (int)(round(VFloat(_rates[4]))), (int)(round(VFloat(_rates[5]))), (int)(round(VFloat(_rates[1]))), (int)(round(VFloat(_rates[0]))), maxi(0, (props.registered_slimes.Count - 1)), Performance.GetMonitor(Performance.Monitor.ObjectCount), passage, slime.squeeze_k, slime.liquid_amt, slime.height_ratio);
+        string txt = FormatArgs("frame p50 %.1f p95 %.1f p99 %.1f ms · phys p50 %.1f p95 %.1f p99 %.1f ms\nset %d cast %d int %d rest %d bake %d rebuild %d /tick · clones %d · objs %d · nodes %d · dc %d · prims %d · %s · sq %.2f liq %.2f h %.2f", _percentile(_frames_ms, 0.5f), _percentile(_frames_ms, 0.95f), _percentile(_frames_ms, 0.99f), _percentile(_phys_ms, 0.5f), _percentile(_phys_ms, 0.95f), _percentile(_phys_ms, 0.99f), (int)(round(VFloat(_rates[2]))), (int)(round(VFloat(_rates[3]))), (int)(round(VFloat(_rates[4]))), (int)(round(VFloat(_rates[5]))), (int)(round(VFloat(_rates[1]))), (int)(round(VFloat(_rates[0]))), maxi(0, (props.registered_slimes.Count - 1)), (int)Performance.GetMonitor(Performance.Monitor.ObjectCount), (int)Performance.GetMonitor(Performance.Monitor.ObjectNodeCount), (int)Performance.GetMonitor(Performance.Monitor.RenderTotalDrawCallsInFrame), (int)Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame), passage, slime.squeeze_k, slime.liquid_amt, slime.height_ratio);
         if ((txt != _last_dbg))
         {
             _last_dbg = txt;
@@ -735,6 +897,34 @@ public partial class SlimeHud : Control
     public override void _Process(double _delta_d)
     {
         float _delta = (float)_delta_d;
+        if (_androidLoadOverlay != null && is_instance_valid(_androidLoadOverlay))
+        {
+            if (_terrain_node is TerrainScene tsLoad && is_instance_valid(tsLoad))
+            {
+                if (_androidLoadBar != null)
+                {
+                    _androidLoadBar.Value = Mathf.Clamp(tsLoad.AndroidBuildProgress * 100.0f, 0.0f, 100.0f);
+                }
+                if (_androidLoadLbl != null)
+                {
+                    _androidLoadLbl.Text = tsLoad.AndroidBuildStatus;
+                }
+                if (!tsLoad._android_build_in_progress)
+                {
+                    _androidLoadSettleFrames += 1;
+                    if (_androidLoadSettleFrames >= 3)
+                    {
+                        _androidLoadOverlay.QueueFree();
+                        _androidLoadOverlay = null;
+                    }
+                }
+            }
+            else
+            {
+                _androidLoadOverlay.QueueFree();
+                _androidLoadOverlay = null;
+            }
+        }
         _sample(_delta);
         _update_perf_indicator(_delta);
         if (((_toast_timer > 0.0f) && (_toast_pill != null)))
@@ -751,12 +941,16 @@ public partial class SlimeHud : Control
         }
         if (((slime != null) && is_instance_valid(slime)))
         {
-            if ((slime.HasSignal("died") && !(slime.IsConnected("died", new Callable(this, "_on_slime_died")))))
+            if (!_diedConnected && slime.HasSignal("died"))
             {
-                slime.Connect("died", new Callable(this, "_on_slime_died"));
+                if (!(slime.IsConnected("died", new Callable(this, "_on_slime_died"))))
+                {
+                    slime.Connect("died", new Callable(this, "_on_slime_died"));
+                }
+                _diedConnected = true;
             }
             _sync_death_ui(_delta);
-            bool show_touch = ((!(_menu_open)) && (!(slime.is_dead)));
+            bool show_touch = !_desktopSkyDial && !_menu_open && !slime.is_dead;
             if ((_mobile_controls_root != null))
             {
                 _mobile_controls_root.Visible = show_touch;
@@ -790,6 +984,7 @@ public partial class SlimeHud : Control
             _stat_accum_dt = 0.0f;
             if ((_env_line != null))
             {
+                ReadFieldWeather();
                 float over_h = (slime.GlobalPosition.Y + 4.0f);
                 if (((_terrain_node == null) || !(is_instance_valid(_terrain_node))))
                 {
@@ -813,6 +1008,7 @@ public partial class SlimeHud : Control
                 {
                     _last_env = zone_label;
                     _env_line.Text = zone_label;
+                    SetSkyLocation(zone_label);
                 }
                 if ((_env_pill != null))
                 {
@@ -866,6 +1062,9 @@ public partial class SlimeHud : Control
             return;
         }
         _menu_open = open;
+        if (_fieldHud != null) _fieldHud.Visible = !open;
+        if (_skyDialHud != null) _skyDialHud.Visible = !open;
+        if (_hintCard != null) _hintCard.Modulate = open ? Colors.Transparent : Colors.White;
         if ((_menu_backdrop != null))
         {
             _menu_backdrop.Visible = open;
@@ -979,6 +1178,7 @@ public partial class SlimeHud : Control
         Button btn = new Button();
         btn.Text = label_text;
         btn.ToggleMode = toggleable;
+        if (_accent && !toggleable) btn.ThemeTypeVariation = "NotebookPrimary";
         btn.FocusMode = Control.FocusModeEnum.All;
         btn.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
         btn.AddThemeFontSizeOverride("font_size", 13);
@@ -1001,7 +1201,14 @@ public partial class SlimeHud : Control
         _menu_backdrop.AddChild(center);
         PanelContainer card = new PanelContainer();
         card.Name = "MenuCard";
-        card.CustomMinimumSize = new Vector2(960.0f, 535.0f);
+        if (_desktopSkyDial) SkyDialSkin.Panel(card, 17, 12);
+        void FitFieldMenu()
+        {
+            card.CustomMinimumSize = new Vector2(Mathf.Clamp(Size.X - 26, 250, 940), Mathf.Clamp(Size.Y - 30, 220, 570));
+            foreach (var g in _destinationGrids) g.Columns = Size.X < 710 ? 1 : 2;
+        }
+        Resized += FitFieldMenu;
+        FitFieldMenu();
         center.AddChild(card);
         MarginContainer pad = new MarginContainer();
         pad.AddThemeConstantOverride("margin_left", 18);
@@ -1016,7 +1223,9 @@ public partial class SlimeHud : Control
         top_h.AddThemeConstantOverride("separation", 10);
         root_v.AddChild(top_h);
         Label title = new Label();
-        title.Text = "SLIME SANDBOX MENU";
+        title.Text = "Field notebook";
+        title.AddThemeFontOverride("font", GD.Load<Font>("res://assets/fonts/FredokaOne-Regular.ttf"));
+        if (_desktopSkyDial) SkyDialSkin.Title(title, SkyDialSkin.Cream);
         title.SizeFlagsHorizontal = (Control.SizeFlags.ExpandFill);
         title.AddThemeFontSizeOverride("font_size", 18);
         top_h.AddChild(title);
@@ -1031,7 +1240,7 @@ public partial class SlimeHud : Control
         root_v.AddChild(sep);
         ScrollContainer scroll = new ScrollContainer();
         scroll.SizeFlagsVertical = (Control.SizeFlags.ExpandFill);
-        scroll.CustomMinimumSize = new Vector2(920.0f, 405.0f);
+        scroll.FollowFocus = true;
         root_v.AddChild(scroll);
         VBoxContainer pages_holder = new VBoxContainer();
         pages_holder.SizeFlagsHorizontal = (Control.SizeFlags.ExpandFill);
@@ -1084,7 +1293,8 @@ public partial class SlimeHud : Control
             hdr.AddThemeColorOverride("font_color", new Color("96c8ea"));
             tp_v.AddChild(hdr);
             GridContainer grid = new GridContainer();
-            grid.Columns = 2;
+            _destinationGrids.Add(grid);
+            grid.Columns = Size.X < 710 ? 1 : 2;
             grid.SizeFlagsHorizontal = (Control.SizeFlags.ExpandFill);
             grid.AddThemeConstantOverride("h_separation", 10);
             grid.AddThemeConstantOverride("v_separation", 8);
@@ -1104,6 +1314,9 @@ public partial class SlimeHud : Control
                 grid.AddChild(b);
             }
         }
+        // Destinations come first; development tools remain available below them.
+        foreach (Control tool in new Control[] { dev_hdr, dev_bar, _dev_panel_status_lbl, dev_sep })
+            tp_v.MoveChild(tool, -1);
         VBoxContainer set_v = new VBoxContainer();
         set_v.SizeFlagsHorizontal = (Control.SizeFlags.ExpandFill);
         set_v.AddThemeConstantOverride("separation", 7);
@@ -1122,9 +1335,10 @@ public partial class SlimeHud : Control
         List<string> q_names = new List<string> { "Low", "Medium", "High", "Ultra" };
         for (int qi = 0; qi < 4; qi++)
         {
+            int presetIndex = qi;
             string qname = q_names[qi];
             Button qb = _make_panel_btn(qname, true);
-            qb.Pressed += () => { SlimeSettings s = SlimeSettings.get_or_create(); if ((s != null)) { s.set_quality_preset(qi); } _sync_menu_controls(); };
+            qb.Pressed += () => { SlimeSettings s = SlimeSettings.get_or_create(); if ((s != null)) { s.set_quality_preset(presetIndex); } _sync_menu_controls(); };
             q_row.AddChild(qb);
             _quality_btns.Add(qb);
         }
@@ -1158,9 +1372,10 @@ public partial class SlimeHud : Control
         List<string> w_names = new List<string> { "Clear", "Cloudy", "Light Rain", "Storm" };
         for (int wi = 0; wi < 4; wi++)
         {
+            int weatherIndex = wi;
             string wn = w_names[wi];
             Button wb = _make_panel_btn(wn, true);
-            wb.Pressed += () => { if (((((_time_weather == null) || !(is_instance_valid(_time_weather)))) && IsInsideTree())) { _time_weather = GetTree().GetFirstNodeInGroup("world_time_weather"); } if (((_time_weather != null) && _time_weather.HasMethod("set_weather_state"))) { _time_weather.Call("set_weather_state", wi, 999.0f); } _sync_menu_controls(); };
+            wb.Pressed += () => { if (((((_time_weather == null) || !(is_instance_valid(_time_weather)))) && IsInsideTree())) { _time_weather = GetTree().GetFirstNodeInGroup("world_time_weather"); } if (((_time_weather != null) && _time_weather.HasMethod("set_weather_state"))) { _time_weather.Call("set_weather_state", weatherIndex, 999.0f); } _sync_menu_controls(); };
             w_row.AddChild(wb);
             _weather_btns[wi] = wb;
         }
@@ -1372,7 +1587,9 @@ public partial class SlimeHud : Control
 
     public void _build_mobile_and_settings_hud()
     {
-        _settings_btn = _make_icon_circle_button(42.0f, (int)_VectorIcon.Kind.GEAR);
+        _settings_btn = _desktopSkyDial
+            ? new Button { FocusMode = FocusModeEnum.None, MouseFilter = MouseFilterEnum.Stop, MouseDefaultCursorShape = CursorShape.PointingHand }
+            : _make_icon_circle_button(42.0f, (int)_VectorIcon.Kind.GEAR);
         _settings_btn.Name = "SettingsIconButton";
         _settings_btn.TooltipText = "Settings (Esc)";
         _settings_btn.SetAnchorsPreset(Control.LayoutPreset.TopRight);
@@ -1382,6 +1599,12 @@ public partial class SlimeHud : Control
         _settings_btn.OffsetBottom = 54.0f;
         _settings_btn.Pressed += () => { if ((((slime != null) && is_instance_valid(slime)) && slime.is_dead)) { return; } _set_menu_open(!(_menu_open), "settings"); };
         AddChild(_settings_btn);
+        if (_desktopSkyDial)
+        {
+            SkyDialSkin.Gear(_settings_btn);
+            LayoutSkyDial();
+            return;
+        }
         _mobile_controls_root = new Control();
         _mobile_controls_root.Name = "MobileControls";
         _mobile_controls_root.SetAnchorsPreset(Control.LayoutPreset.FullRect);

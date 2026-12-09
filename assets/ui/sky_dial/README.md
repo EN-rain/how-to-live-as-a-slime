@@ -1,0 +1,5 @@
+# Sky Dial / Desktop UI
+
+These cutouts were generated with the built-in ImageGen tool using the approved `slime-hud-5-sky-dial.png` mockup as the art reference. The selected component sheet was separated and downsampled with its transparency intact. The sun got a focused background/edge cleanup, and the blank notebook panel is a separate matching ImageGen plate. Images contain no locations, key captions, player data, weather, time, or labels; those are all drawn by the real Godot controls. The location sign, bottom-left leafless movement/jump key chips, and weather dial sit at the screen edges, without a permanent center prompt.
+
+`SkyDialSkin.cs` loads these parts only on desktop, and caches each texture across screens. Grounded screens reuse the same dark-painted notebook, cream paper, and sage rules. The mobile/touch-specific settings, loading overlay, and HUD continue to use the preexisting UI. `tools/sky_dial_walkthrough.gd` exercises the desktop entry screen and real in-game controls from an isolated profile.

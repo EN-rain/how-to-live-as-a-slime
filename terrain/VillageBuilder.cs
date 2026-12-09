@@ -375,6 +375,11 @@ public partial class VillageBuilder : RefCounted
 
     public static Node3D build_village(Node3D terrain, Node village_region = null)
     {
+        return BuildVillagePhased(terrain, village_region, null).GetAwaiter().GetResult();
+    }
+
+    internal static async System.Threading.Tasks.Task<Node3D> BuildVillagePhased(Node3D terrain, Node village_region, DesktopWorldBoot boot)
+    {
         string sig = _compute_village_sig(terrain);
         Node3D root = null;
         if (ResourceLoader.Exists(VILLAGE_CACHE_PATH))
@@ -406,7 +411,7 @@ public partial class VillageBuilder : RefCounted
         if ((root == null))
         {
             VillageBuilder builder = new VillageBuilder();
-            root = builder._build_into(terrain);
+            root = await builder.BuildIntoPhased(terrain, boot);
             if ((root != null))
             {
                 root.SetMeta("vb_sig", sig);
@@ -414,6 +419,7 @@ public partial class VillageBuilder : RefCounted
                 DirAccess.MakeDirRecursiveAbsolute(dir_abs);
                 if (DirAccess.DirExistsAbsolute(dir_abs))
                 {
+                    if (boot != null) await boot.PaintPhase("Saving the prepared village for future starts…");
                     _set_owner_recursive(root, root);
                     PackedScene ps = new PackedScene();
                     if ((ps.Pack(root) == Error.Ok))
@@ -484,6 +490,11 @@ public partial class VillageBuilder : RefCounted
 
     public Node3D _build_into(Node3D terrain)
     {
+        return BuildIntoPhased(terrain, null).GetAwaiter().GetResult();
+    }
+
+    private async System.Threading.Tasks.Task<Node3D> BuildIntoPhased(Node3D terrain, DesktopWorldBoot boot)
+    {
         Node old = terrain.GetNodeOrNull("Village");
         if ((old != null))
         {
@@ -500,13 +511,17 @@ public partial class VillageBuilder : RefCounted
         colliders.CollisionLayer = (uint)(LAYER_OBSTACLES);
         colliders.CollisionMask = (uint)(0);
         root.AddChild(colliders);
+        if (boot != null) await boot.PaintPhase("Laying village roads and the plaza…");
         float plaza_center_top = _build_plaza_and_roads(root, colliders, terrain);
         GDict floor_heights = new GDict();
+        if (boot != null) await boot.PaintPhase("Assembling village buildings…");
         foreach (GDict spec in HOUSE_SPECS)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float fy = _build_house(root, colliders, terrain, spec);
             floor_heights[str(spec["name"])] = fy;
         }
+        if (boot != null) await boot.PaintPhase("Connecting bridges, streets and markets…");
         float north_y = maxf((float)(DFloat(floor_heights, "GateTowerWest", VILLAGE_CENTER.Y)), (float)(DFloat(floor_heights, "GateTowerEast", VILLAGE_CENTER.Y)));
         _build_gatehouse_bridge(root, colliders, "NorthGateBridge", (new Vector2(0.0f, -52.5f) * V_SCALE), 0.0f, north_y);
         float south_y = maxf((float)(DFloat(floor_heights, "SouthGateWest", VILLAGE_CENTER.Y)), (float)(DFloat(floor_heights, "SouthGateEast", VILLAGE_CENTER.Y)));
@@ -522,8 +537,10 @@ public partial class VillageBuilder : RefCounted
         _build_props_and_fences(root, colliders, terrain);
         _build_plaza_bunting(root, terrain, plaza_center_top);
         _build_plaza_ambiance(root, plaza_center_top);
+        if (boot != null) await boot.PaintPhase("Building the fishing harbor…");
         _build_fishing_dock(root, colliders, terrain);
-        _batch_village_meshes(root);
+        if (boot != null) await boot.PaintPhase("Combining village scenery meshes…");
+        await BatchVillageMeshesPhased(root, boot);
         root.SetMeta("village_lights", ToGArray(new List<GDict>(_night_lights)));
         root.SetMeta("lantern_mat", _mat_lantern_glow);
         root.SetMeta("window_mat", _mat_window_glow);
@@ -925,6 +942,10 @@ public partial class VillageBuilder : RefCounted
         {
             return null;
         }
+        if (scale_vec == Vector3.Zero)
+        {
+            scale_vec = Vector3.One;
+        }
         MeshInstance3D mi = new MeshInstance3D();
         mi.Mesh = mesh;
         mi.Position = pos;
@@ -941,10 +962,14 @@ public partial class VillageBuilder : RefCounted
         {
             return null;
         }
+        if (scale_vec == Vector3.Zero)
+        {
+            scale_vec = Vector3.One;
+        }
         MeshInstance3D mi = new MeshInstance3D();
         mi.Mesh = mesh;
         mi.Position = pos;
-        if ((rot_euler != Vector3.Inf))
+        if ((rot_euler != Vector3.Inf) && (rot_euler != Vector3.Zero))
         {
             mi.Rotation = rot_euler;
         }
@@ -2284,6 +2309,10 @@ public partial class VillageBuilder : RefCounted
             _normalize_glb_materials(tmpl);
             _ext_scene_cache[res_path] = tmpl;
         }
+        if (scale_vec == Vector3.Zero)
+        {
+            scale_vec = Vector3.One;
+        }
         Node3D inst = (tmpl.Duplicate() as Node3D);
         inst.Position = pos;
         inst.Rotation = new Vector3(0.0f, rot_y, 0.0f);
@@ -2637,9 +2666,13 @@ public partial class VillageBuilder : RefCounted
         {
             return null;
         }
+        if (scale_vec == Vector3.Zero)
+        {
+            scale_vec = Vector3.One;
+        }
         _normalize_glb_materials(inst);
         inst.Position = pos;
-        if ((rot_euler != Vector3.Inf))
+        if ((rot_euler != Vector3.Inf) && (rot_euler != Vector3.Zero))
         {
             inst.Rotation = rot_euler;
         }
@@ -3189,8 +3222,14 @@ public partial class VillageBuilder : RefCounted
 
     public void _batch_village_meshes(Node3D root)
     {
+        BatchVillageMeshesPhased(root, null).GetAwaiter().GetResult();
+    }
+
+    private async System.Threading.Tasks.Task BatchVillageMeshesPhased(Node3D root, DesktopWorldBoot boot)
+    {
         foreach (Node ch in root.GetChildren())
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             if (((ch is StaticBody3D) || new GArray { "CobblestoneNetwork", "PierPathway", "CottageCobbleSpur" }.Contains(ch.Name)))
             {
                 continue;
@@ -3328,7 +3367,7 @@ public partial class VillageBuilder : RefCounted
                 }
             }
             MeshInstance3D out_mi = new MeshInstance3D();
-            out_mi.Name = ("Batch_" + CallMethod(ck.AsGodotObject(), "replace", "|", "_"));
+            out_mi.Name = ("Batch_" + VStr(ck).Replace("|", "_"));
             out_mi.Position = VVec3(cm["cell_origin"]);
             out_mi.Mesh = arr_mesh;
             out_mi.CastShadow = (GeometryInstance3D.ShadowCastingSetting)(VInt(cm["shadow"]));

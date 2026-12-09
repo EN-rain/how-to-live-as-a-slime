@@ -48,12 +48,81 @@ public partial class TerritoryBuilder : Node3D
 
     public void setup_territories(Node terrain_node, List<GDict> spider_trees, WebwoodRegion webwood_region = null, Node wolf_region = null, Node waystones_region = null, Node rat_region = null)
     {
+        SetupTerritoriesPhased(terrain_node, spider_trees, webwood_region, wolf_region, waystones_region, rat_region, null).GetAwaiter().GetResult();
+    }
+
+    internal async System.Threading.Tasks.Task SetupTerritoriesPhased(Node terrain_node, List<GDict> spider_trees, WebwoodRegion webwood_region, Node wolf_region, Node waystones_region, Node rat_region, DesktopWorldBoot boot)
+    {
         _terrain = terrain_node;
         _init_materials();
+        if (boot != null) await boot.PaintPhase("Placing the Webwood forest…");
         _build_spider_webwood(spider_trees, webwood_region);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         _build_wolf_crag(wolf_region);
+        if (boot != null) await boot.PaintPhase("Preparing the rat warren and waystones…");
         _build_rat_warren(rat_region);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         _build_world_waystones(waystones_region);
+        if (boot != null) await boot.PaintPhase("Combining territory scenery meshes…");
+        _optimize_static_territories(webwood_region, wolf_region, waystones_region, rat_region);
+    }
+
+    private bool _should_skip_territory_batch(Node n)
+    {
+        if (n == _warren_interior)
+        {
+            return true;
+        }
+        if (n is MeshInstance3D mi && mi.MaterialOverride is ShaderMaterial sm)
+        {
+            if (sm == _warren_water_mat || sm == _swamp_water_mat || sm == _orb_web_mat || sm == _funnel_web_mat)
+            {
+                return true;
+            }
+            string sp = sm.Shader != null ? sm.Shader.ResourcePath : "";
+            if (sp.EndsWith("spider_web.gdshader") || sp.EndsWith("cave_water.gdshader"))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void _batch_territory_subtree(Node3D sub, bool allowSkipInterior)
+    {
+        if (sub == null || !is_instance_valid(sub))
+        {
+            return;
+        }
+        Func<Node, bool> pred = allowSkipInterior
+            ? _should_skip_territory_batch
+            : (n => n != _warren_interior && _should_skip_territory_batch(n));
+        StaticBatchUtility.MergeStaticMeshes(sub, pred);
+        StaticBatchUtility.MergeStaticColliders(sub, LAYER_OBSTACLES, pred);
+        StaticBatchUtility.MergeStaticColliders(sub, LAYER_TERRAIN, pred);
+        StaticBatchUtility.AttachParticleVisibilityGating(sub);
+    }
+
+    private void _optimize_static_territories(WebwoodRegion webwood_region, Node wolf_region, Node waystones_region, Node rat_region)
+    {
+        if (is_instance_valid(_warren_interior))
+        {
+            StaticBatchUtility.MergeStaticMeshes(_warren_interior, n => _should_skip_territory_batch(n) && n != _warren_interior);
+            StaticBatchUtility.MergeStaticColliders(_warren_interior, LAYER_OBSTACLES);
+            StaticBatchUtility.MergeStaticColliders(_warren_interior, LAYER_TERRAIN);
+            StaticBatchUtility.AttachParticleVisibilityGating(_warren_interior);
+        }
+        foreach (Node ch in GetChildren())
+        {
+            if (ch is Node3D n3) _batch_territory_subtree(n3, true);
+        }
+        foreach (Node reg in new[] { webwood_region as Node, wolf_region, waystones_region, rat_region })
+        {
+            if (reg is Node3D reg3d)
+            {
+                _batch_territory_subtree(reg3d, true);
+            }
+        }
     }
 
     public void _init_materials()

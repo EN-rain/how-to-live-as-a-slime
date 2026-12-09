@@ -66,7 +66,7 @@ public partial class MainMenu : Control
     public Label gate_status_lbl;
     [ExportGroup("Settings References")]
     [Export]
-    public HBoxContainer settings_tab_bar;
+    public GridContainer settings_tab_bar;
     [Export]
     public VBoxContainer settings_pages_container;
     [Export]
@@ -188,7 +188,10 @@ public partial class MainMenu : Control
         }
         SetProcess(false);
         _setup_exported_nodes();
+        if (SkyDialSkin.Desktop) ApplySkyDialMenu();
         _sync_from_settings();
+        Resized += FitNotebook;
+        FitNotebook();
         if ((play_btn != null))
         {
             play_btn.GrabFocus();
@@ -199,6 +202,51 @@ public partial class MainMenu : Control
             _settings.Connect("keybindings_changed", Callable.From(_refresh_keybind_ui));
         }
     }
+
+    private void ApplySkyDialMenu()
+    {
+        Theme = SkyDialSkin.DesktopTheme();
+        var navy = GetNode<Control>("MainMargin/MainLayout/LeftMenu");
+        navy.Theme = Theme;
+        GetNode<ColorRect>("Background").Color = new Color("efe8d3");
+        SkyDialSkin.Title(navy.GetNode<Label>("Lockup/GameTitle"), new Color("244139"));
+        SkyDialSkin.Title(navy.GetNode<Label>("Lockup/SlimeTitle"), new Color("22556a"));
+        play_btn.ThemeTypeVariation = "NotebookPrimary";
+        credits_btn.ThemeTypeVariation = "";
+        quit_btn.ThemeTypeVariation = "";
+        foreach (var sheet in new[] { guide_card, settings_card, credits_card })
+        {
+            SkyDialSkin.Panel(sheet, 17, 12);
+            SkyDialSkin.Title(sheet?.GetNodeOrNull<Label>("VBox/Header/Title"), SkyDialSkin.Cream);
+        }
+        PrepareDesktopSettings();
+        var quitCard = GetNodeOrNull<PanelContainer>("QuitModalOverlay/Center/Card");
+        SkyDialSkin.Panel(quitCard, 17, 12);
+        SkyDialSkin.Title(quitCard?.GetNodeOrNull<Label>("VBox/Title"), SkyDialSkin.Cream);
+        if (quit_stay_btn != null) quit_stay_btn.ThemeTypeVariation = "NotebookPrimary";
+
+        if (loading_overlay != null)
+        {
+            loading_overlay.GetNode<ColorRect>("Bg").Color = new Color("152b32");
+            SkyDialSkin.Title(loading_status_lbl, SkyDialSkin.Cream);
+            if (loading_status_lbl != null) loading_status_lbl.AddThemeFontSizeOverride("font_size", 18);
+            var loadingPaper = new Panel { Name = "SkyDialLoadPaper", MouseFilter = MouseFilterEnum.Ignore };
+            loading_overlay.AddChild(loadingPaper);
+            loading_overlay.MoveChild(loadingPaper, 1);
+            loadingPaper.SetAnchorsPreset(LayoutPreset.Center);
+            loadingPaper.OffsetLeft = -190;
+            loadingPaper.OffsetRight = 190;
+            loadingPaper.OffsetTop = -64;
+            loadingPaper.OffsetBottom = 64;
+            loadingPaper.AddThemeStyleboxOverride("panel", SkyDialSkin.Paint("notebook", Colors.White));
+        }
+        CreateDesktopLoadControls();
+    }
+
+    // Only the desktop labels changed here; setting indices and persisted values are untouched.
+    private static string DisplayMultiplier(string text) => SkyDialSkin.Desktop
+        ? text.Replace("\u00C3\u2014", "\u00D7", StringComparison.Ordinal)
+        : text;
 
     public void _setup_exported_nodes()
     {
@@ -331,9 +379,9 @@ public partial class MainMenu : Control
         if ((res_opt != null))
         {
             res_opt.Clear();
-            foreach (Variant r in new GArray { "1280 × 720", "1600 × 900", "1920 × 1080", "2560 × 1440" })
+            foreach (Variant r in new GArray { "1280 Ã— 720", "1600 Ã— 900", "1920 Ã— 1080", "2560 Ã— 1440" })
             {
-                res_opt.AddItem(VStr(r));
+                res_opt.AddItem(DisplayMultiplier(VStr(r)));
             }
             res_opt.ItemSelected += (long _idx_l) => { int idx = (int)_idx_l; _settings.set_value("display", "resolution_index", idx); };
         }
@@ -366,9 +414,9 @@ public partial class MainMenu : Control
         if ((msaa_opt != null))
         {
             msaa_opt.Clear();
-            foreach (Variant a in new GArray { "Disabled", "2×", "4×", "8×" })
+            foreach (Variant a in new GArray { "Disabled", "2Ã—", "4Ã—", "8Ã—" })
             {
-                msaa_opt.AddItem(VStr(a));
+                msaa_opt.AddItem(DisplayMultiplier(VStr(a)));
             }
             msaa_opt.ItemSelected += (long _idx_l) => { int idx = (int)_idx_l; _settings.set_value("graphics", "msaa", idx); };
         }
@@ -387,7 +435,7 @@ public partial class MainMenu : Control
         }
         if ((jiggle_slider != null))
         {
-            jiggle_slider.ValueChanged += (double _val_d) => { float v = (float)_val_d; _settings.set_value("graphics", "jiggle_strength", v); if ((jiggle_val != null)) { jiggle_val.Text = Format("%.1f×", v); } };
+            jiggle_slider.ValueChanged += (double _val_d) => { float v = (float)_val_d; _settings.set_value("graphics", "jiggle_strength", v); if ((jiggle_val != null)) { jiggle_val.Text = DisplayMultiplier(Format("%.1fÃ—", v)); } };
         }
         if ((master_vol_slider != null))
         {
@@ -510,7 +558,15 @@ public partial class MainMenu : Control
 
     public void _close_sheet()
     {
+        var returnTo = _active_sheet switch
+        {
+            ActiveSheet.GUIDE => guide_btn,
+            ActiveSheet.SETTINGS => settings_btn,
+            ActiveSheet.CREDITS => credits_btn,
+            _ => play_btn,
+        };
         _show_sheet(ActiveSheet.NONE);
+        returnTo?.GrabFocus();
     }
 
     public void _on_quit_confirm_pressed()
@@ -565,6 +621,7 @@ public partial class MainMenu : Control
         {
             _settings_tab_pages[i].Visible = ((i == idx));
         }
+        FitDesktopSettings();
     }
 
     public void _reset_current_settings_tab()
@@ -591,10 +648,63 @@ public partial class MainMenu : Control
         }
     }
 
+    // On compact screens give the open guide/settings sheet the whole page.
+    private void FitNotebook()
+    {
+        var margin = GetNode<MarginContainer>("MainMargin");
+        var layout = margin.GetNode<HBoxContainer>("MainLayout");
+        var nav = layout.GetNode<VBoxContainer>("LeftMenu");
+        var plate = sheet_holder.GetNode<Control>("FieldPlate");
+        bool sheetOpen = _active_sheet != ActiveSheet.NONE;
+        bool desktopSettings = SkyDialSkin.Desktop && _active_sheet == ActiveSheet.SETTINGS;
+        bool stacked = Size.X < 700f;
+        bool shortPage = Size.Y < 555f;
+        bool fullSheet = desktopSettings || (sheetOpen && (Size.X < 1160f || shortPage));
+        if (settings_tab_bar != null && !desktopSettings)
+            settings_tab_bar.Columns = Size.X < 420f ? 2 : Size.X < 650f ? 3 : 6;
+        int inset = stacked || shortPage ? 18 : Mathf.Clamp((int)(Size.X * 0.056f), 34, 114);
+        margin.AddThemeConstantOverride("margin_left", desktopSettings ? 14 : inset);
+        margin.AddThemeConstantOverride("margin_right", desktopSettings ? 14 : stacked || shortPage ? 18 : inset / 2);
+        margin.AddThemeConstantOverride("margin_top", desktopSettings ? 12 : shortPage ? 12 : 28);
+        margin.AddThemeConstantOverride("margin_bottom", desktopSettings ? 12 : shortPage ? 12 : 28);
+        float navWidth = Mathf.Clamp(Size.X * 0.31f, 278f, 480f);
+        if (stacked)
+            navWidth = 0;
+        nav.CustomMinimumSize = new Vector2(navWidth, 0);
+        nav.Visible = !fullSheet;
+        nav.AddThemeConstantOverride("separation", shortPage ? 5 : 13);
+        nav.SizeFlagsHorizontal = stacked ? SizeFlags.ExpandFill : SizeFlags.Fill;
+        sheet_holder.Visible = !stacked || sheetOpen;
+        plate.Visible = !sheetOpen && !stacked;
+        var cover = nav.GetNode<Control>("PocketMeadow");
+        cover.Visible = stacked && !sheetOpen && Size.Y >= 478f;
+        cover.CustomMinimumSize = new Vector2(0, Size.Y < 560f ? 116 : 155);
+        var title = nav.GetNode<Label>("Lockup/GameTitle");
+        var slime = nav.GetNode<Label>("Lockup/SlimeTitle");
+        int labelSize = stacked ? Mathf.Clamp((int)(Size.X * 0.107f), 27, 53) : Mathf.Clamp((int)(navWidth * 0.154f), 41, 74);
+        title.AddThemeFontSizeOverride("font_size", labelSize);
+        slime.AddThemeFontSizeOverride("font_size", (int)(labelSize * 1.22f));
+        title.HorizontalAlignment = stacked ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        slime.HorizontalAlignment = title.HorizontalAlignment;
+        var sub = nav.GetNode<Label>("Subtitle");
+        sub.Visible = Size.Y >= 385f;
+        sub.HorizontalAlignment = title.HorizontalAlignment;
+        var buttons = nav.GetNode<VBoxContainer>("NavButtons");
+        buttons.SizeFlagsHorizontal = stacked ? SizeFlags.ShrinkCenter : SizeFlags.Fill;
+        buttons.CustomMinimumSize = new Vector2(stacked ? Mathf.Min(Size.X - 36f, 300f) : 0, 0);
+        play_btn.CustomMinimumSize = new Vector2(0, shortPage ? 46 : 60);
+        guide_btn.CustomMinimumSize = new Vector2(0, shortPage ? 40 : 47);
+        settings_btn.CustomMinimumSize = guide_btn.CustomMinimumSize;
+        nav.GetNode<HBoxContainer>("NavButtons/Footer").Alignment =
+            stacked ? BoxContainer.AlignmentMode.Center : BoxContainer.AlignmentMode.Begin;
+        if (desktopSettings) FitDesktopSettings();
+    }
+
     public void _show_sheet(ActiveSheet sheet)
     {
         _cancel_rebind_capture();
         _active_sheet = sheet;
+        FitNotebook();
         if ((guide_card != null))
         {
             guide_card.Visible = ((sheet == ActiveSheet.GUIDE));
@@ -607,6 +717,14 @@ public partial class MainMenu : Control
         {
             credits_card.Visible = ((sheet == ActiveSheet.CREDITS));
         }
+        var close = sheet switch
+        {
+            ActiveSheet.GUIDE => guide_card?.GetNodeOrNull<Button>("VBox/Header/CloseGuideButton"),
+            ActiveSheet.SETTINGS => settings_card?.FindChild("CloseSettingsButton", true, false) as Button,
+            ActiveSheet.CREDITS => credits_card?.GetNodeOrNull<Button>("VBox/Header/CloseCreditsButton"),
+            _ => null,
+        };
+        close?.GrabFocus();
     }
 
     public void _open_quit_modal()
@@ -644,6 +762,11 @@ public partial class MainMenu : Control
 
     public async void _start_loading()
     {
+        if (SkyDialSkin.Desktop)
+        {
+            StartDesktopLoad();
+            return;
+        }
         _is_loading = true;
         _loading_elapsed = 0.0f;
         _display_progress = 0.0f;
@@ -669,11 +792,11 @@ public partial class MainMenu : Control
             _is_loading = false;
             if ((loading_bar != null))
             {
-                loading_bar.Value = 100.0f;
+                loading_bar.Value = 12.0f;
             }
             if ((loading_status_lbl != null))
             {
-                loading_status_lbl.Text = "Loading world...";
+                loading_status_lbl.Text = "Loading scene...";
             }
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
             await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
@@ -694,7 +817,8 @@ public partial class MainMenu : Control
         float delta = (float)_delta_d;
         if (_is_loading)
         {
-            _update_loading(delta);
+            if (SkyDialSkin.Desktop) UpdateDesktopLoad();
+            else _update_loading(delta);
         }
     }
 
@@ -824,7 +948,7 @@ public partial class MainMenu : Control
             jiggle_slider.SetValueNoSignal(jg);
             if ((jiggle_val != null))
             {
-                jiggle_val.Text = Format("%.1f×", jg);
+                jiggle_val.Text = DisplayMultiplier(Format("%.1fÃ—", jg));
             }
         }
         if ((master_vol_slider != null))

@@ -462,6 +462,12 @@ public partial class CaveSystem : Node3D
 
     public void rebuild_cave(Node3D terrain_scene, int seed_val = 1337, bool build_colliders = true)
     {
+        RebuildCavePhased(terrain_scene, seed_val, build_colliders, null).GetAwaiter().GetResult();
+    }
+
+    internal async System.Threading.Tasks.Task RebuildCavePhased(Node3D terrain_scene, int seed_val, bool build_colliders, DesktopWorldBoot boot)
+    {
+        if (boot != null) await boot.PaintPhase("Preparing the crystal cave shell…");
         _clear_generated_children();
         _flora_grass_node = null;
         _grass_shader_mat = null;
@@ -558,6 +564,7 @@ public partial class CaveSystem : Node3D
                 }
             }
         }
+        if (boot != null) await boot.PaintPhase("Placing cave lights, rocks and crystals…");
         _build_interior_lighting_rig();
         StaticBody3D boulder_body = null;
         if (build_colliders)
@@ -582,10 +589,13 @@ public partial class CaveSystem : Node3D
         _crystal_mat_cache.Clear();
         _build_crystals(null, props_data);
         _build_abyssal_shard_bundle(boulder_body);
+        if (boot != null) await boot.PaintPhase("Preparing the underground river…");
         _build_water_features();
+        if (boot != null) await boot.PaintPhase("Placing cave flora and stone…");
         _build_pebbles(null, props_data);
         _build_speleothems(boulder_body, null, props_data);
         _build_flora(terrain_scene, fallen_log_xf, null, props_data);
+        if (boot != null) await boot.PaintPhase("Assembling the ancient door…");
         _build_ancient_big_door();
         _build_geode_reward();
         _build_reverb_zones();
@@ -952,23 +962,40 @@ public partial class CaveSystem : Node3D
         {
             return _cached_props_data;
         }
-        if (FileAccess.FileExists(CAVE_PROPS_CACHE_PATH))
+        string userCachePath = "user://cache/cave_props_cache.dat";
+        foreach (string pathCandidate in new[] { CAVE_PROPS_CACHE_PATH, userCachePath })
         {
-            FileAccess f = FileAccess.Open(CAVE_PROPS_CACHE_PATH, FileAccess.ModeFlags.Read);
-            if ((f != null))
+            if (FileAccess.FileExists(pathCandidate))
             {
-                Variant d = f.GetVar(true);
-                f.Close();
-                if (((d.VariantType == Variant.Type.Dictionary) && !(VBool(CallMethod(d.AsGodotObject(), "is_empty")))))
+                FileAccess f = FileAccess.Open(pathCandidate, FileAccess.ModeFlags.Read);
+                if ((f != null))
                 {
-                    _cached_props_data = VDict(d);
-                    return _cached_props_data;
+                    Variant d = f.GetVar(true);
+                    f.Close();
+                    if (d.VariantType == Variant.Type.Dictionary)
+                    {
+                        GDict gd = d.AsGodotDictionary();
+                        if (gd.Count > 0)
+                        {
+                            _cached_props_data = gd;
+                            return _cached_props_data;
+                        }
+                    }
                 }
             }
         }
         GDict computed = compute_cave_props(terrain_scene, seed_val);
         _cached_props_data = computed;
-        FileAccess f_out = FileAccess.Open(CAVE_PROPS_CACHE_PATH, FileAccess.ModeFlags.Write);
+        string outPath = Engine.IsEditorHint() ? CAVE_PROPS_CACHE_PATH : userCachePath;
+        if (outPath.StartsWith("user://"))
+        {
+            string dirAbs = ProjectSettings.GlobalizePath(outPath.GetBaseDir());
+            if (!DirAccess.DirExistsAbsolute(dirAbs))
+            {
+                DirAccess.MakeDirRecursiveAbsolute(dirAbs);
+            }
+        }
+        FileAccess f_out = FileAccess.Open(outPath, FileAccess.ModeFlags.Write);
         if ((f_out != null))
         {
             f_out.StoreVar(computed, true);
@@ -1001,22 +1028,14 @@ public partial class CaveSystem : Node3D
             }
         }
         Node3D active_water_slime = _slime_ref;
-        if ((active_water_slime != null))
+        if ((active_water_slime is Slime slRef && slRef.motor != null && !slRef.motor.in_water && slRef.props != null))
         {
-            Variant m_chk = active_water_slime.Get("motor");
-            if (((m_chk.VariantType != Variant.Type.Nil) && !(VBool(m_chk.AsGodotObject().Get("in_water")))))
+            foreach (Slime other in slRef.props.registered_slimes)
             {
-                Variant eco = active_water_slime.Get("props");
-                if ((eco.VariantType == Variant.Type.Object && eco.AsGodotObject() is SlimeProps eco_props))
+                if ((((is_instance_valid(other) && ((Node3D)other != active_water_slime)) && (other.motor != null)) && other.motor.in_water))
                 {
-                    foreach (Slime other in eco_props.registered_slimes)
-                    {
-                        if ((((is_instance_valid(other) && ((Node3D)other != active_water_slime)) && (other.motor != null)) && other.motor.in_water))
-                        {
-                            active_water_slime = other;
-                            break;
-                        }
-                    }
+                    active_water_slime = other;
+                    break;
                 }
             }
         }

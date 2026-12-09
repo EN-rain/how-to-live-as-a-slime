@@ -667,7 +667,7 @@ public partial class WorldTimeWeather : Node
         wav.Stereo = false;
         wav.LoopMode = AudioStreamWav.LoopModeEnum.Forward;
         wav.LoopBegin = 0;
-        wav.LoopEnd = count;
+        wav.LoopEnd = Mathf.Max(1, count - 4);
         wav.Data = data.ToArray();
         _rain_audio = new AudioStreamPlayer();
         _rain_audio.Name = "RainAmbience";
