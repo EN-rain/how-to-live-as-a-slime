@@ -17,7 +17,9 @@ public partial class CaveSystem : Node3D
     public const string CAVE_WALL_SHAPE_PATH = "res://terrain/cave/cave_wall_shape.res";
     public const string CAVE_PROPS_CACHE_PATH = "res://terrain/cave/cave_props_cache.dat";
     public const string CAVE_SHELL_CHUNKS_PATH = "user://cache/cave_shell_chunks.res";
-    public const string CAVE_WATER_MESHES_PATH = "user://cache/cave_water_meshes.res";
+    // v2 caps the waterfall mouth endpoints analytically and retains only finite meshes.
+    public const string CAVE_WATER_MESHES_PATH = "user://cache/cave_water_meshes_v2.res";
+    private const string LegacyCaveWaterCachePath = "user://cache/cave_water_meshes.res";
     public const string DOOR_WALL_MESH_PATH = "res://terrain/cave/door_wall_mesh.res";
     public const string DOOR_MONOLITH_MESH_PATH = "user://cache/door_monolith_mesh.res";
     public const string CRYSTAL_INTERIOR_TEX_PATH = "res://terrain/cave/crystal_interior_tex.res";
@@ -54,6 +56,7 @@ public partial class CaveSystem : Node3D
     public static Mesh _cached_crystal_shards_mesh = null;
     public static ArrayMesh _cached_abyssal_stone_mesh = null;
     public static GDict _cached_water_meshes = new GDict();
+    private static readonly string[] WaterCacheKeys = { "pool", "lake", "stream", "waterfall", "waterfall_spout" };
     public static float _cached_wf_ceil_y = 34.0f;
     public static ImageTexture _crystal_striation_tex = null;
     public static ImageTexture _crystal_interior_tex = null;
@@ -590,7 +593,7 @@ public partial class CaveSystem : Node3D
         _build_crystals(null, props_data);
         _build_abyssal_shard_bundle(boulder_body);
         if (boot != null) await boot.PaintPhase("Preparing the underground river…");
-        _build_water_features();
+        await BuildWaterFeatures(boot);
         if (boot != null) await boot.PaintPhase("Placing cave flora and stone…");
         _build_pebbles(null, props_data);
         _build_speleothems(boulder_body, null, props_data);
@@ -3599,7 +3602,52 @@ public partial class CaveSystem : Node3D
         }
     }
 
-    public void _build_water_features()
+    public void _build_water_features() => BuildWaterFeatures(null).GetAwaiter().GetResult();
+
+    private static bool HasCompleteWaterMeshes(GDict meshes)
+    {
+        foreach (string key in WaterCacheKeys)
+            if (!meshes.ContainsKey(key) || VObj<Mesh>(meshes[key]) == null) return false;
+        return true;
+    }
+
+    private static GDict TryLoadCaveWaterCache(string path)
+    {
+        if (!ResourceLoader.Exists(path) || GD.Load<ArrayMesh>(path) is not ArrayMesh cache)
+            return null;
+        List<string> keys = VStrList(cache.GetMeta("keys", Array.Empty<string>()));
+        if (keys.Count != WaterCacheKeys.Length || keys.Count != cache.GetSurfaceCount())
+            return null;
+
+        GDict restored = new GDict();
+        for (int i = 0; i < keys.Count; i++)
+        {
+            if (Array.IndexOf(WaterCacheKeys, keys[i]) < 0 || restored.ContainsKey(keys[i]))
+                return null;
+            using var arrays = cache.SurfaceGetArrays(i);
+            var vertices = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            if (vertices.Length == 0 || Array.Exists(vertices, static v => !v.IsFinite()))
+                return null;
+            Variant normals = arrays[(int)Mesh.ArrayType.Normal];
+            if (normals.VariantType == Variant.Type.PackedVector3Array &&
+                Array.Exists(normals.AsVector3Array(), static v => !v.IsFinite()))
+                return null;
+            Variant tangents = arrays[(int)Mesh.ArrayType.Tangent];
+            if (tangents.VariantType == Variant.Type.PackedFloat32Array &&
+                Array.Exists(tangents.AsFloat32Array(), static v => !float.IsFinite(v)))
+                return null;
+
+            var surface = new ArrayMesh();
+            surface.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+            Material material = cache.SurfaceGetMaterial(i);
+            if (material != null)
+                surface.SurfaceSetMaterial(0, material);
+            restored[keys[i]] = surface;
+        }
+        return HasCompleteWaterMeshes(restored) ? restored : null;
+    }
+
+    private async Task BuildWaterFeatures(DesktopWorldBoot boot)
     {
         Node3D holder = new Node3D();
         holder.Name = "CaveWater";
@@ -3627,29 +3675,15 @@ public partial class CaveSystem : Node3D
         _pool_water_mat = pool_mat;
         _lake_water_mat = lake_mat;
         _stream_water_mat = stream_mat;
-        if (((_cached_water_meshes.Count == 0) && ResourceLoader.Exists(CAVE_WATER_MESHES_PATH)))
+        if (!HasCompleteWaterMeshes(_cached_water_meshes))
         {
-            ArrayMesh wc = (GD.Load(CAVE_WATER_MESHES_PATH) as ArrayMesh);
-            if ((wc != null))
-            {
-                List<string> wkeys = VStrList(wc.GetMeta("keys", Array.Empty<string>()));
-                if ((wkeys.Count == wc.GetSurfaceCount()))
-                {
-                    for (int si = 0; si < wc.GetSurfaceCount(); si++)
-                    {
-                        ArrayMesh sm = new ArrayMesh();
-                        sm.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, wc.SurfaceGetArrays(si));
-                        Material smat = wc.SurfaceGetMaterial(si);
-                        if ((smat != null))
-                        {
-                            sm.SurfaceSetMaterial(0, smat);
-                        }
-                        _cached_water_meshes[wkeys[si]] = sm;
-                    }
-                }
-            }
+            // A known-good existing generated cache can keep its prior appearance.
+            // A missing or damaged legacy cache is never required to start the world.
+            _cached_water_meshes = TryLoadCaveWaterCache(CAVE_WATER_MESHES_PATH)
+                ?? TryLoadCaveWaterCache(LegacyCaveWaterCachePath)
+                ?? new GDict();
         }
-        if (_cached_water_meshes.ContainsKey("pool"))
+        if (HasCompleteWaterMeshes(_cached_water_meshes))
         {
             MeshInstance3D p_mi = new MeshInstance3D();
             p_mi.Name = "PoolWater";
@@ -3685,18 +3719,21 @@ public partial class CaveSystem : Node3D
             }
             return;
         }
+        GDict generatedMeshes = new GDict();
         GDict bed_bins = _build_pool_stream_bed_bins();
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         Vector3 pool_c = VVec3(CaveLayout.POOL["c"]);
         float pool_y = VFloat(CaveLayout.POOL["water_y"]);
         float rx = (VFloat(CaveLayout.POOL["rx"]) + 1.45f);
         float rz = (VFloat(CaveLayout.POOL["rz"]) + 1.35f);
         int rings = 22;
         int segs = 64;
-        SurfaceTool st = new SurfaceTool();
+        using var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
         List<GArray> ring_verts = new List<GArray>();
         for (int ir = 0; ir < (rings + 1); ir++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float rt = ((float)(ir) / (float)(rings));
             GArray arr_row = new GArray();
             for (int iseg = 0; iseg < (segs + 1); iseg++)
@@ -3732,6 +3769,7 @@ public partial class CaveSystem : Node3D
         }
         for (int ir = 0; ir < rings; ir++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             for (int iseg = 0; iseg < segs; iseg++)
             {
                 GDict a = VDict(ring_verts[ir][iseg]);
@@ -3767,19 +3805,21 @@ public partial class CaveSystem : Node3D
         MeshInstance3D pool_mi = new MeshInstance3D();
         pool_mi.Name = "PoolWater";
         pool_mi.Mesh = st.Commit();
-        _cached_water_meshes["pool"] = pool_mi.Mesh;
+        generatedMeshes["pool"] = pool_mi.Mesh;
         pool_mi.MaterialOverride = pool_mat;
         pool_mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
         holder.AddChild(pool_mi);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         Vector3 lake_c = VVec3(CaveLayout.UNDERGROUND_LAKE["c"]);
         float lake_y = VFloat(CaveLayout.UNDERGROUND_LAKE["water_y"]);
         int l_rings = 36;
         int l_segs = 112;
-        SurfaceTool st_lake = new SurfaceTool();
+        using var st_lake = new SurfaceTool();
         st_lake.Begin(Mesh.PrimitiveType.Triangles);
         List<GArray> lake_ring_verts = new List<GArray>();
         for (int ir = 0; ir < (l_rings + 1); ir++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float rt = ((float)(ir) / (float)(l_rings));
             GArray arr_row = new GArray();
             for (int iseg = 0; iseg < (l_segs + 1); iseg++)
@@ -3797,6 +3837,7 @@ public partial class CaveSystem : Node3D
         }
         for (int ir = 0; ir < l_rings; ir++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             for (int iseg = 0; iseg < l_segs; iseg++)
             {
                 GDict a = VDict(lake_ring_verts[ir][iseg]);
@@ -3832,10 +3873,11 @@ public partial class CaveSystem : Node3D
         MeshInstance3D lake_mi = new MeshInstance3D();
         lake_mi.Name = "UndergroundLakeWater";
         lake_mi.Mesh = st_lake.Commit();
-        _cached_water_meshes["lake"] = lake_mi.Mesh;
+        generatedMeshes["lake"] = lake_mi.Mesh;
         lake_mi.MaterialOverride = lake_mat;
         lake_mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
         holder.AddChild(lake_mi);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         CaveSDF sdf = get_sdf();
         List<Vector3> s_ctrl = CaveLayout.STREAM_CTRL;
         List<Vector3> s_pts = new List<Vector3>();
@@ -3880,7 +3922,7 @@ public partial class CaveSystem : Node3D
             float fallback_c = _sample_floor_y(sdf, p.X, (p.Y + 3.0f), p.Z);
             center_beds[i] = _sample_bed_tri_y(bed_bins, cw.X, cw.Z, 20.5f, fallback_c);
         }
-        SurfaceTool st_s = new SurfaceTool();
+        using var st_s = new SurfaceTool();
         st_s.Begin(Mesh.PrimitiveType.Triangles);
         List<GArray> rows_s = new List<GArray>();
         for (int i = 0; i < n_st; i++)
@@ -3983,15 +4025,16 @@ public partial class CaveSystem : Node3D
         MeshInstance3D stream_mi = new MeshInstance3D();
         stream_mi.Name = "StreamWater";
         stream_mi.Mesh = st_s.Commit();
-        _cached_water_meshes["stream"] = stream_mi.Mesh;
+        generatedMeshes["stream"] = stream_mi.Mesh;
         stream_mi.MaterialOverride = stream_mat;
         stream_mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
         holder.AddChild(stream_mi);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         Vector3 wf_loc = CaveLayout.WATERFALL;
         float wf_ceil_y = clampf(_sample_ceiling_y(sdf, wf_loc.X, (wf_loc.Y + 4.0f), (wf_loc.Z + 0.5f), 45.0f), (wf_loc.Y + 9.5f), 36.5f);
         _cached_wf_ceil_y = wf_ceil_y;
         float spout_y = clampf((wf_ceil_y - 2.45f), (wf_loc.Y + 8.5f), 31.4f);
-        SurfaceTool st_spout = new SurfaceTool();
+        using var st_spout = new SurfaceTool();
         st_spout.Begin(Mesh.PrimitiveType.Triangles);
         int u_segs = 18;
         float half_span_u = 4.65f;
@@ -4003,10 +4046,13 @@ public partial class CaveSystem : Node3D
         List<GArray> sp_outs_local = new List<GArray>();
         for (int iu = 0; iu < (u_segs + 1); iu++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float ut = ((float)(iu) / (float)(u_segs));
             float u_off = ((((ut * 2.0f) - 1.0f)) * half_span_u);
             float u_world_loc = (wf_loc.X + u_off);
-            float end_w = pow(sin((ut * PI)), 0.45f);
+            // MathF.Sin(MathF.PI) is slightly negative. Raising it to a
+            // fractional power produces NaN vertices and can hang tangent generation.
+            float end_w = iu == 0 || iu == u_segs ? 0.0f : pow(sin(ut * PI), 0.45f);
             float ch_u = smoothstep(0.0f, 1.0f, clampf((absf(u_off) / 1.28f), 0.0f, 1.0f));
             float crag = ((0.26f * sin(((u_off * 1.45f) + 0.6f))) + (0.13f * cos(((u_off * 3.1f) - 0.9f))));
             float s_lip = lerpf((s_back - 1.2f), ((wf_loc.Z + lerpf(0.52f, 1.45f, ch_u)) + ((crag * 0.34f) * ch_u)), end_w);
@@ -4054,6 +4100,7 @@ public partial class CaveSystem : Node3D
         List<GArray> sp_nrms = new List<GArray>();
         for (int iu = 0; iu < (u_segs + 1); iu++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             List<Vector3> nrow = new List<Vector3>();
             for (int ip = 0; ip < p_count; ip++)
             {
@@ -4117,6 +4164,7 @@ public partial class CaveSystem : Node3D
         }
         for (int iu = 0; iu < u_segs; iu++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             for (int ip = 0; ip < p_count; ip++)
             {
                 int ip_nxt = (((ip + 1)) % p_count);
@@ -4130,10 +4178,11 @@ public partial class CaveSystem : Node3D
         spout_mi.Name = "WaterfallSpoutRock";
         spout_mi.Mesh = st_spout.Commit();
         spout_mi.Mesh.SurfaceSetMaterial(0, _get_cave_rock_material());
-        _cached_water_meshes["waterfall_spout"] = spout_mi.Mesh;
+        generatedMeshes["waterfall_spout"] = spout_mi.Mesh;
         spout_mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
         holder.AddChild(spout_mi);
-        SurfaceTool st_wf = new SurfaceTool();
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
+        using var st_wf = new SurfaceTool();
         st_wf.Begin(Mesh.PrimitiveType.Triangles);
         void add_waterfall_sheet(Color col_tag, float w_trough, float w_lip, float w_bot, float bow_depth, float fwd_shift)
         {
@@ -4231,15 +4280,17 @@ public partial class CaveSystem : Node3D
         MeshInstance3D wf_mi = new MeshInstance3D();
         wf_mi.Name = "WaterfallRibbon";
         wf_mi.Mesh = st_wf.Commit();
-        _cached_water_meshes["waterfall"] = wf_mi.Mesh;
+        generatedMeshes["waterfall"] = wf_mi.Mesh;
         wf_mi.MaterialOverride = wf_mat;
         wf_mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
         holder.AddChild(wf_mi);
-        if (!((_cached_water_meshes.Count == 0)))
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
+        if (HasCompleteWaterMeshes(generatedMeshes))
         {
+            _cached_water_meshes = generatedMeshes;
             ArrayMesh wc_pack = new ArrayMesh();
             var wc_keys = new List<string>();
-            foreach (Variant k in new GArray { "pool", "lake", "stream", "waterfall", "waterfall_spout" })
+            foreach (string k in WaterCacheKeys)
             {
                 Mesh cm = VObj<Mesh>(DGet(_cached_water_meshes, k, default));
                 if (((cm != null) && (cm.GetSurfaceCount() > 0)))
@@ -4251,7 +4302,7 @@ public partial class CaveSystem : Node3D
                     {
                         wc_pack.SurfaceSetMaterial(si_new, cmat);
                     }
-                    wc_keys.Add(VStr(k));
+                    wc_keys.Add(k);
                 }
             }
             if ((wc_pack.GetSurfaceCount() > 0))

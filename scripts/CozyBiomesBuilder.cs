@@ -21,10 +21,13 @@ public partial class CozyBiomesBuilder : Node3D
     public Vector3 _hot_spring_center_w = Vector3.Zero;
     public int _fire_seed_counter = 200;
 
-    public void build_all(Node terrain)
+    public void build_all(Node terrain) => BuildAllPhased(terrain, null).GetAwaiter().GetResult();
+
+    internal async Task BuildAllPhased(Node terrain, DesktopWorldBoot boot)
     {
         foreach (Node ch in GetChildren())
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             RemoveChild(ch);
             ch.QueueFree();
         }
@@ -37,12 +40,17 @@ public partial class CozyBiomesBuilder : Node3D
         _collider_body.CollisionMask = (uint)(0);
         AddChild(_collider_body);
         _build_alpine_hot_springs(terrain);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         _build_mesa_oasis(terrain);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         _build_shipwreck_cove(terrain);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         _build_roadside_pois(terrain);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         var wispSet = new HashSet<Node>();
         foreach (GDict w in _steam_wisps)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             MeshInstance3D wn = VObj<MeshInstance3D>(DGet(w, "node"));
             if (wn != null) wispSet.Add(wn);
         }
@@ -58,9 +66,10 @@ public partial class CozyBiomesBuilder : Node3D
         }
         foreach (Node ch in GetChildren())
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             if (ch is Node3D biomeRoot && ch != _collider_body)
             {
-                StaticBatchUtility.MergeStaticMeshes(biomeRoot, ShouldSkipCozy);
+                await StaticBatchUtility.MergeStaticMeshesPhased(biomeRoot, ShouldSkipCozy, boot);
                 StaticBatchUtility.AttachParticleVisibilityGating(biomeRoot);
             }
         }

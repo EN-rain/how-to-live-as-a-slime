@@ -536,19 +536,46 @@ public partial class SlimeSettings : Node
                 if (cfg.HasSectionKey("keybindings", VStr(act)))
                 {
                     Variant loaded = cfg.GetValue("keybindings", VStr(act), _default_bindings[act]);
-                    if (loaded.VariantType == Variant.Type.Array && VArr(loaded).Count > 0)
+                    if (TryReadKeyBinding(loaded, out int[] codes))
                     {
-                        List<int> typed = new List<int>();
-                        foreach (Variant c in VArr(loaded))
-                        {
-                            typed.Add(VInt(c));
-                        }
-                        _custom_bindings[act] = Variant.From(typed.ToArray());
+                        _custom_bindings[act] = Variant.From(codes);
                         _rebuild_input_map_action(VStr(act));
                     }
                 }
             }
         }
+    }
+
+    private static bool TryReadKeyBinding(Variant saved, out int[] codes)
+    {
+        codes = Array.Empty<int>();
+        if (saved.VariantType == Variant.Type.PackedInt32Array)
+        {
+            codes = saved.AsInt32Array();
+        }
+        else if (saved.VariantType == Variant.Type.Array)
+        {
+            using var legacy = saved.AsGodotArray();
+            var parsed = new int[legacy.Count];
+            for (int i = 0; i < parsed.Length; i++)
+            {
+                Variant code = legacy[i];
+                if (code.VariantType != Variant.Type.Int || code.AsInt64() is <= 0 or > int.MaxValue)
+                    return false;
+                parsed[i] = code.AsInt32();
+            }
+            codes = parsed;
+        }
+        else
+        {
+            return false;
+        }
+
+        // An empty array is intentional when moving a key away from an action.
+        // Malformed values must not erase a working default binding.
+        foreach (int code in codes)
+            if (code <= 0 || !Enum.IsDefined((Key)code)) return false;
+        return true;
     }
 
     public void apply_all()

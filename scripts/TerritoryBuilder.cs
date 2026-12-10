@@ -56,15 +56,15 @@ public partial class TerritoryBuilder : Node3D
         _terrain = terrain_node;
         _init_materials();
         if (boot != null) await boot.PaintPhase("Placing the Webwood forest…");
-        _build_spider_webwood(spider_trees, webwood_region);
+        await BuildSpiderWebwood(spider_trees, webwood_region, boot);
         if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         _build_wolf_crag(wolf_region);
         if (boot != null) await boot.PaintPhase("Preparing the rat warren and waystones…");
-        _build_rat_warren(rat_region);
+        await BuildRatWarren(rat_region, boot);
         if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         _build_world_waystones(waystones_region);
         if (boot != null) await boot.PaintPhase("Combining territory scenery meshes…");
-        _optimize_static_territories(webwood_region, wolf_region, waystones_region, rat_region);
+        await OptimizeStaticTerritories(webwood_region, wolf_region, waystones_region, rat_region, boot);
     }
 
     private bool _should_skip_territory_batch(Node n)
@@ -88,7 +88,7 @@ public partial class TerritoryBuilder : Node3D
         return false;
     }
 
-    private void _batch_territory_subtree(Node3D sub, bool allowSkipInterior)
+    private async Task BatchTerritorySubtree(Node3D sub, bool allowSkipInterior, DesktopWorldBoot boot)
     {
         if (sub == null || !is_instance_valid(sub))
         {
@@ -97,30 +97,32 @@ public partial class TerritoryBuilder : Node3D
         Func<Node, bool> pred = allowSkipInterior
             ? _should_skip_territory_batch
             : (n => n != _warren_interior && _should_skip_territory_batch(n));
-        StaticBatchUtility.MergeStaticMeshes(sub, pred);
-        StaticBatchUtility.MergeStaticColliders(sub, LAYER_OBSTACLES, pred);
-        StaticBatchUtility.MergeStaticColliders(sub, LAYER_TERRAIN, pred);
+        await StaticBatchUtility.MergeStaticMeshesPhased(sub, pred, boot);
+        await StaticBatchUtility.MergeStaticCollidersPhased(sub, LAYER_OBSTACLES, pred, boot);
+        await StaticBatchUtility.MergeStaticCollidersPhased(sub, LAYER_TERRAIN, pred, boot);
         StaticBatchUtility.AttachParticleVisibilityGating(sub);
     }
 
-    private void _optimize_static_territories(WebwoodRegion webwood_region, Node wolf_region, Node waystones_region, Node rat_region)
+    private async Task OptimizeStaticTerritories(WebwoodRegion webwood_region, Node wolf_region, Node waystones_region, Node rat_region, DesktopWorldBoot boot)
     {
         if (is_instance_valid(_warren_interior))
         {
-            StaticBatchUtility.MergeStaticMeshes(_warren_interior, n => _should_skip_territory_batch(n) && n != _warren_interior);
-            StaticBatchUtility.MergeStaticColliders(_warren_interior, LAYER_OBSTACLES);
-            StaticBatchUtility.MergeStaticColliders(_warren_interior, LAYER_TERRAIN);
+            await StaticBatchUtility.MergeStaticMeshesPhased(_warren_interior, n => _should_skip_territory_batch(n) && n != _warren_interior, boot);
+            await StaticBatchUtility.MergeStaticCollidersPhased(_warren_interior, LAYER_OBSTACLES, null, boot);
+            await StaticBatchUtility.MergeStaticCollidersPhased(_warren_interior, LAYER_TERRAIN, null, boot);
             StaticBatchUtility.AttachParticleVisibilityGating(_warren_interior);
         }
         foreach (Node ch in GetChildren())
         {
-            if (ch is Node3D n3) _batch_territory_subtree(n3, true);
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
+            if (ch is Node3D n3) await BatchTerritorySubtree(n3, true, boot);
         }
         foreach (Node reg in new[] { webwood_region as Node, wolf_region, waystones_region, rat_region })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             if (reg is Node3D reg3d)
             {
-                _batch_territory_subtree(reg3d, true);
+                await BatchTerritorySubtree(reg3d, true, boot);
             }
         }
     }
@@ -446,7 +448,10 @@ public partial class TerritoryBuilder : Node3D
         _flicker_lights.Add(new GDict { { "light", l }, { "base", energy }, { "phase", ((float)(_flicker_lights.Count) * 1.73f) } });
     }
 
-    public void _build_spider_webwood(List<GDict> spider_trees, WebwoodRegion webwood_region = null)
+    public void _build_spider_webwood(List<GDict> spider_trees, WebwoodRegion webwood_region = null) =>
+        BuildSpiderWebwood(spider_trees, webwood_region, null).GetAwaiter().GetResult();
+
+    private async Task BuildSpiderWebwood(List<GDict> spider_trees, WebwoodRegion webwood_region, DesktopWorldBoot boot)
     {
         _spider_root = new Node3D();
         _spider_root.Name = "SpiderWebwood";
@@ -459,6 +464,7 @@ public partial class TerritoryBuilder : Node3D
         List<Vector2> rock_offsets = new List<Vector2> { new Vector2(-8, 5), new Vector2(-12, 8), new Vector2(-16, 6), new Vector2(9, 10), new Vector2(14, 13), new Vector2(-10, -12) };
         for (int i = 0; i < rock_offsets.Count; i++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float rx = (center.X + rock_offsets[i].X);
             float rz = (center.Y + rock_offsets[i].Y);
             float ry = _sample_h(rx, rz);
@@ -469,6 +475,7 @@ public partial class TerritoryBuilder : Node3D
         GArray snag_offsets = VArr(DGet(layout, "snag_offsets", Variant.From(WorldLandmarks.SPIDER_NEST_SNAGS.ToArray())));
         for (int di = 0; di < snag_offsets.Count; di++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector2 off = VVec2(snag_offsets[di]);
             float dx = (center.X + off.X);
             float dz = (center.Y + off.Y);
@@ -483,6 +490,7 @@ public partial class TerritoryBuilder : Node3D
         List<GArray> log_specs = new List<GArray> { new GArray { new Vector2((center.X - 10.5f), (center.Y - 7.0f)), 0.55f, 6.8f, 0.52f }, new GArray { new Vector2((center.X + 11.2f), (center.Y + 6.4f)), -0.82f, 6.2f, 0.48f } };
         for (int li = 0; li < log_specs.Count; li++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector2 l_xz = VVec2(log_specs[li][0]);
             float lx = l_xz.X;
             float lz = l_xz.Y;
@@ -495,6 +503,7 @@ public partial class TerritoryBuilder : Node3D
         List<Transform3D> rock_xfs = new List<Transform3D>();
         for (int k = 0; k < 38; k++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float ang = ((float)(k) * 2.39996f);
             float rad = (5.2f + (sqrt(((float)(k) + 0.5f)) * 3.6f));
             float fx = (center.X + (cos(ang) * rad));
@@ -540,6 +549,7 @@ public partial class TerritoryBuilder : Node3D
         }
         for (int si = 0; si < snag_pts.Count; si++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector3 sp = snag_pts[si];
             float seed_s = fposmod((((float)(si) * 0.371f) + (sp.X * 0.05f)), 1.0f);
             _emit_trunk_shroud(_webwood_batch_at(shrouds, center, sp), (sp - (Vector3.Up * 0.15f)), 0.85f, 0.28f, 5.8f, seed_s);
@@ -557,6 +567,7 @@ public partial class TerritoryBuilder : Node3D
         float shroud_h_scale = (float)(DFloat(layout, "shroud_height_scale", 0.88f));
         for (int ti = 0; ti < spider_trees.Count; ti++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector3 tr_pos = VVec3(spider_trees[ti]["position"]);
             float tr_dist = new Vector2((tr_pos.X - center.X), (tr_pos.Z - center.Y)).Length();
             if (((tr_dist < 78.0f) && ((((ti % 2) == 0) || (tr_dist < 48.0f)))))
@@ -567,8 +578,8 @@ public partial class TerritoryBuilder : Node3D
                 _emit_trunk_shroud(_webwood_batch_at(shrouds, center, tr_pos), (tr_pos - (Vector3.Up * 0.15f)), 0.72f, 0.24f, (sh_h * shroud_h_scale), sh_seed);
             }
         }
-        _weave_webwood_forest(spider_trees, center, orbs, canopies, veils, layout);
-        _weave_webwood_crossings(spider_trees, center, orbs, canopies, veils, layout);
+        await WeaveWebwoodForest(spider_trees, center, orbs, canopies, veils, layout, boot);
+        await WeaveWebwoodCrossings(spider_trees, center, orbs, canopies, veils, layout, boot);
         Vector3 left = snag_pts[4];
         Vector3 right = snag_pts[3];
         Vector3 crown = (snag_pts[0] + (Vector3.Up * 13.4f));
@@ -580,11 +591,13 @@ public partial class TerritoryBuilder : Node3D
         List<GArray> dome_sheets = new List<GArray> { new GArray { crown, (snag_pts[1] + (Vector3.Up * 13.0f)), (left + (Vector3.Up * 11.0f)), (right + (Vector3.Up * 14.2f)), 2.15f, 0.71f }, new GArray { (right + (Vector3.Up * 14.2f)), (snag_pts[2] + (Vector3.Up * 11.6f)), (left + (Vector3.Up * 11.0f)), (left + (Vector3.Up * 11.0f)), 1.95f, 0.19f }, new GArray { (snag_pts[0] + (Vector3.Up * 10.6f)), (snag_pts[3] + (Vector3.Up * 10.2f)), (snag_pts[2] + (Vector3.Up * 9.8f)), (snag_pts[4] + (Vector3.Up * 9.5f)), 1.85f, 0.43f }, new GArray { (snag_pts[1] + (Vector3.Up * 11.4f)), (snag_pts[4] + (Vector3.Up * 10.0f)), (snag_pts[0] + (Vector3.Up * 10.2f)), (snag_pts[3] + (Vector3.Up * 10.6f)), 1.65f, 0.82f }, new GArray { (snag_pts[2] + (Vector3.Up * 9.2f)), (snag_pts[1] + (Vector3.Up * 8.8f)), (snag_pts[3] + (Vector3.Up * 7.8f)), (snag_pts[4] + (Vector3.Up * 7.5f)), 1.40f, 0.27f }, new GArray { (crown - (Vector3.Up * 2.8f)), (snag_pts[2] + (Vector3.Up * 8.4f)), (left + (Vector3.Up * 7.2f)), (right + (Vector3.Up * 7.8f)), 1.55f, 0.56f }, new GArray { (snag_pts[0] + (Vector3.Up * 7.2f)), (snag_pts[1] + (Vector3.Up * 7.5f)), (boulder_pts[0] + (Vector3.Up * 2.4f)), (boulder_pts[3] + (Vector3.Up * 2.6f)), 1.25f, 0.64f }, new GArray { (snag_pts[2] + (Vector3.Up * 7.0f)), (snag_pts[3] + (Vector3.Up * 7.4f)), (boulder_pts[4] + (Vector3.Up * 2.2f)), (boulder_pts[2] + (Vector3.Up * 2.0f)), 1.20f, 0.31f } };
         foreach (GArray ds in dome_sheets)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             _emit_webwood_sheet(canopies, center, VVec3(ds[0]), VVec3(ds[1]), VVec3(ds[2]), VVec3(ds[3]), VFloat(ds[4]), VFloat(ds[5]));
         }
         List<GArray> cathedral_curtains = new List<GArray> { new GArray { crown, (left + (Vector3.Up * 11.0f)), (crown - (Vector3.Up * 6.8f)), (left + (Vector3.Up * 4.8f)), 1.45f, 0.61f }, new GArray { crown, (snag_pts[1] + (Vector3.Up * 13.0f)), (crown - (Vector3.Up * 6.2f)), (snag_pts[1] + (Vector3.Up * 5.2f)), 1.35f, 0.22f }, new GArray { (snag_pts[1] + (Vector3.Up * 11.2f)), (snag_pts[2] + (Vector3.Up * 10.6f)), (snag_pts[1] + (Vector3.Up * 4.0f)), (snag_pts[2] + (Vector3.Up * 3.8f)), 1.25f, 0.48f }, new GArray { (snag_pts[3] + (Vector3.Up * 11.8f)), (snag_pts[2] + (Vector3.Up * 10.8f)), (snag_pts[3] + (Vector3.Up * 4.2f)), (snag_pts[2] + (Vector3.Up * 4.0f)), 1.30f, 0.85f }, new GArray { (left + (Vector3.Up * 10.2f)), (snag_pts[4] + (Vector3.Up * 7.2f)), (left + (Vector3.Up * 3.5f)), (boulder_pts[1] + (Vector3.Up * 1.4f)), 1.15f, 0.14f }, new GArray { (right + (Vector3.Up * 10.4f)), (snag_pts[(5 % snag_pts.Count)] + (Vector3.Up * 8.0f)), (right + (Vector3.Up * 3.8f)), (boulder_pts[3] + (Vector3.Up * 1.6f)), 1.15f, 0.77f } };
         foreach (GArray cc in cathedral_curtains)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             _emit_webwood_sheet(veils, center, VVec3(cc[0]), VVec3(cc[1]), VVec3(cc[2]), VVec3(cc[3]), VFloat(cc[4]), VFloat(cc[5]));
         }
         _emit_silk_curve(_webwood_batch_at(orbs, center, crown), crown, (snag_pts[1] + (Vector3.Up * 13.0f)), (Vector3.Down * 1.18f), 0.042f);
@@ -592,6 +605,7 @@ public partial class TerritoryBuilder : Node3D
         List<Transform3D> drops = new List<Transform3D>();
         for (int i = 0; i < 8; i++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float t = (0.12f + ((float)(i) * 0.105f));
             Vector3 span_p0 = ((((i % 2) == 0)) ? upper_left : (crown - (Vector3.Up * 1.2f)));
             Vector3 span_p1 = ((((i % 2) == 0)) ? upper_right : (snag_pts[2] + (Vector3.Up * 10.4f)));
@@ -614,6 +628,7 @@ public partial class TerritoryBuilder : Node3D
         strands.InstanceCount = drops.Count;
         for (int i = 0; i < drops.Count; i++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             strands.SetInstanceTransform(i, drops[i]);
         }
         MultiMeshInstance3D strand_node = new MultiMeshInstance3D();
@@ -631,11 +646,11 @@ public partial class TerritoryBuilder : Node3D
         ShaderMaterial shroud_mat = (canopy_mat.Duplicate() as ShaderMaterial);
         shroud_mat.SetShaderParameter(new StringName("web_mode"), 3.0f);
         shroud_mat.SetShaderParameter(new StringName("silk_color"), DColor(layout, "shroud_color", new Color(0.76f, 0.84f, 0.89f, 0.82f)));
-        _commit_webwood_batches(hero, "WebwoodBroodOrb", _silk_cord_mat);
-        _commit_webwood_batches(orbs, "WebwoodOrbs", _silk_cord_mat);
-        _commit_webwood_batches(canopies, "WebwoodCanopy", canopy_mat);
-        _commit_webwood_batches(veils, "WebwoodVeil", veil_mat);
-        _commit_webwood_batches(shrouds, "WebwoodShrouds", shroud_mat);
+        await CommitWebwoodBatches(hero, "WebwoodBroodOrb", _silk_cord_mat, boot);
+        await CommitWebwoodBatches(orbs, "WebwoodOrbs", _silk_cord_mat, boot);
+        await CommitWebwoodBatches(canopies, "WebwoodCanopy", canopy_mat, boot);
+        await CommitWebwoodBatches(veils, "WebwoodVeil", veil_mat, boot);
+        await CommitWebwoodBatches(shrouds, "WebwoodShrouds", shroud_mat, boot);
         List<GArray> web_patches = new List<GArray>();
         if (layout.ContainsKey("ground_web_patches"))
         {
@@ -652,6 +667,7 @@ public partial class TerritoryBuilder : Node3D
         GArray sat_list = VArr(DGet(layout, "satellites", Variant.From(WorldLandmarks.SPIDER_NEST_SATELLITES.ToArray())));
         foreach (Variant anchor in sat_list)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             web_patches.Add(new GArray { anchor, 7.2f, ((VVec2(anchor)).X * 0.1f) });
         }
         if ((webwood_region != null))
@@ -660,6 +676,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (GArray wp in web_patches)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector2 wpos = VVec2(wp[0]);
             float sz = VFloat(wp[1]);
             _build_draped_ground_web(_spider_root, wpos, sz, VFloat(wp[2]), boulder_pts, snag_pts);
@@ -672,6 +689,7 @@ public partial class TerritoryBuilder : Node3D
         }
         for (int bi = 0; bi < boulder_pts.Count; bi++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector3 bp = boulder_pts[bi];
             Vector3 to_c = ((new Vector3(center.X, bp.Y, center.Y) - bp)).Normalized();
             for (int ci = 0; ci < 3; ci++)
@@ -738,10 +756,14 @@ public partial class TerritoryBuilder : Node3D
         return batches;
     }
 
-    public void _commit_webwood_batches(List<TerritoryBuilder.WebwoodBatch> batches, string label, Material material)
+    public void _commit_webwood_batches(List<TerritoryBuilder.WebwoodBatch> batches, string label, Material material) =>
+        CommitWebwoodBatches(batches, label, material, null).GetAwaiter().GetResult();
+
+    private async Task CommitWebwoodBatches(List<TerritoryBuilder.WebwoodBatch> batches, string label, Material material, DesktopWorldBoot boot)
     {
         for (int i = 0; i < batches.Count; i++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             TerritoryBuilder.WebwoodBatch batch = batches[i];
             if (((batch == null) || (batch.verts == null || batch.verts.Count == 0)))
             {
@@ -1133,13 +1155,17 @@ public partial class TerritoryBuilder : Node3D
         }
     }
 
-    public void _weave_webwood_forest(List<GDict> trees, Vector2 center, List<TerritoryBuilder.WebwoodBatch> orbs, List<TerritoryBuilder.WebwoodBatch> canopies, List<TerritoryBuilder.WebwoodBatch> veils, GDict layout = null)
+    public void _weave_webwood_forest(List<GDict> trees, Vector2 center, List<TerritoryBuilder.WebwoodBatch> orbs, List<TerritoryBuilder.WebwoodBatch> canopies, List<TerritoryBuilder.WebwoodBatch> veils, GDict layout = null) =>
+        WeaveWebwoodForest(trees, center, orbs, canopies, veils, layout, null).GetAwaiter().GetResult();
+
+    private async Task WeaveWebwoodForest(List<GDict> trees, Vector2 center, List<TerritoryBuilder.WebwoodBatch> orbs, List<TerritoryBuilder.WebwoodBatch> canopies, List<TerritoryBuilder.WebwoodBatch> veils, GDict layout, DesktopWorldBoot boot)
     {
         layout ??= new GDict();
         const float CELL = 24.0f;
         GDict grid = new GDict();
         for (int ti = 0; ti < trees.Count; ti++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector3 p = VVec3(trees[ti]["position"]);
             Vector2I cell = new Vector2I(floori((p.X / CELL)), floori((p.Z / CELL)));
             if (!(grid.ContainsKey(cell)))
@@ -1155,6 +1181,7 @@ public partial class TerritoryBuilder : Node3D
         GDict linked = new GDict();
         for (int i = 0; i < trees.Count; i++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector3 a = VVec3(trees[i]["position"]);
             Vector2 axz = new Vector2(a.X, a.Z);
             float radius = axz.DistanceTo(center);
@@ -1270,7 +1297,10 @@ public partial class TerritoryBuilder : Node3D
         }
     }
 
-    public void _weave_webwood_crossings(List<GDict> trees, Vector2 center, List<TerritoryBuilder.WebwoodBatch> orbs, List<TerritoryBuilder.WebwoodBatch> canopies, List<TerritoryBuilder.WebwoodBatch> veils, GDict layout = null)
+    public void _weave_webwood_crossings(List<GDict> trees, Vector2 center, List<TerritoryBuilder.WebwoodBatch> orbs, List<TerritoryBuilder.WebwoodBatch> canopies, List<TerritoryBuilder.WebwoodBatch> veils, GDict layout = null) =>
+        WeaveWebwoodCrossings(trees, center, orbs, canopies, veils, layout, null).GetAwaiter().GetResult();
+
+    private async Task WeaveWebwoodCrossings(List<GDict> trees, Vector2 center, List<TerritoryBuilder.WebwoodBatch> orbs, List<TerritoryBuilder.WebwoodBatch> canopies, List<TerritoryBuilder.WebwoodBatch> veils, GDict layout, DesktopWorldBoot boot)
     {
         layout ??= new GDict();
         Vector2 start = DVec2(layout, "trail_start", WorldLandmarks.SPIDER_TRAIL_START);
@@ -1281,6 +1311,7 @@ public partial class TerritoryBuilder : Node3D
         Vector3 prev_b = Vector3.Zero;
         for (int idx_t = 0; idx_t < 7; idx_t++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float t = VFloat(new GArray { 0.16f, 0.28f, 0.40f, 0.52f, 0.64f, 0.77f, 0.90f }[idx_t]);
             Vector2 station = start.Lerp(end, t);
             GDict left = _webwood_trail_anchor(trees, station, forward, across, -1.0f);
@@ -1906,7 +1937,9 @@ public partial class TerritoryBuilder : Node3D
         return node;
     }
 
-    public void _build_rat_warren(Node rat_region = null)
+    public void _build_rat_warren(Node rat_region = null) => BuildRatWarren(rat_region, null).GetAwaiter().GetResult();
+
+    private async Task BuildRatWarren(Node rat_region, DesktopWorldBoot boot)
     {
         if (((rat_region != null) && rat_region.HasMethod("clear_editor_preview")))
         {
@@ -1937,6 +1970,7 @@ public partial class TerritoryBuilder : Node3D
         List<Vector2> pave_pts = new List<Vector2>();
         foreach (Variant _it8 in new GArray { 376.0f, 372.0f, 368.0f, 364.0f, 360.0f, 356.0f, 352.0f, 348.0f, 344.0f, 340.0f, 336.0f, 332.0f, 328.0f, 324.0f, 320.0f, 316.0f })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float gz_c = VFloat(_it8);
             List<float> row_offsets = new List<float> { -3.85f, 0.0f, 3.85f };
             if ((gz_c > 362.0f))
@@ -1945,14 +1979,17 @@ public partial class TerritoryBuilder : Node3D
             }
             foreach (float gx_c in row_offsets)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 pave_pts.Add(new Vector2((mx + gx_c), gz_c));
             }
         }
         foreach (Variant _it9 in new GArray { 312.0f, 308.0f, 304.0f, 300.0f, 296.0f, 292.0f, 288.0f, 284.0f })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float tz_p = VFloat(_it9);
             foreach (Variant _it10 in new GArray { -11.55f, -7.70f, -3.85f, 0.0f, 3.85f, 7.70f, 11.55f })
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 float gx_p = VFloat(_it10);
                 float wx_p = (mx + gx_p);
                 if (((((wx_p > (mx - 11.2f)) && (wx_p < (mx - 4.8f))) && (tz_p >= 283.5f)) && (tz_p <= 294.5f)))
@@ -1968,6 +2005,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it11 in new GArray { 316.0f, 312.0f, 308.0f, 304.0f, 300.0f, 296.0f })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float tz_w = VFloat(_it11);
             pave_pts.Add(new Vector2((mx - 34.65f), tz_w));
             pave_pts.Add(new Vector2((mx - 30.80f), tz_w));
@@ -1984,6 +2022,7 @@ public partial class TerritoryBuilder : Node3D
         pave_pts.Add(new Vector2(mx, 280.4f));
         for (int pi = 0; pi < pave_pts.Count; pi++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector2 pt = pave_pts[pi];
             float py = (((float)(sample_rw_h(pt.X, pt.Y)) + 0.04f) + ((float)((pi % 7)) * 0.003f));
             bool is_outer = (((absf((pt.X - mx)) > 10.0f) || (pt.Y > 325.0f)) || (pt.Y < 285.0f));
@@ -2003,6 +2042,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it12 in new GArray { -1.0f, 1.0f })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float gp_s = VFloat(_it12);
             float gx_p = (mx + (gp_s * 6.2f));
             float gy_p = ((float)(sample_rw_h(gx_p, 320.5f)) - 0.12f);
@@ -2013,6 +2053,7 @@ public partial class TerritoryBuilder : Node3D
         _place_ruin_wall(warren_root, "floor_foundation_allsides.gltf.glb", new Vector3((mx + 9.6f), ((float)(sample_rw_h((mx + 9.6f), 319.8f)) - 0.25f), 319.8f), -0.10f, new Vector3(1.45f, 0.80f, 1.45f), Vector2.Zero, _vault_trim_mat, false);
         foreach (Variant _it13 in new GArray { new GArray { "wall_archedwindow_open.gltf.glb", (mx - 9.8f), 320.5f, 0.08f, new Vector3(1.40f, 1.42f, 1.40f), new Vector2(0.02f, -0.04f), new Vector3(5.4f, 5.2f, 1.3f) }, new GArray { "wall_broken.gltf.glb", (mx - 14.6f), 318.8f, 0.42f, new Vector3(1.36f, 1.25f, 1.36f), new Vector2(0.04f, -0.06f), new Vector3(5.4f, 4.6f, 1.3f) }, new GArray { "wall_broken.gltf.glb", (mx - 17.2f), 324.2f, ((PI * 0.5f) + 0.14f), new Vector3(1.35f, 1.10f, 1.35f), Vector2.Zero, new Vector3(5.4f, 4.1f, 1.3f) }, new GArray { "wall_archedwindow_open.gltf.glb", (mx + 9.8f), 319.8f, -0.10f, new Vector3(1.40f, 1.44f, 1.40f), new Vector2(-0.02f, 0.04f), new Vector3(5.4f, 5.2f, 1.3f) }, new GArray { "wall_cracked.gltf.glb", (mx + 14.8f), 317.8f, -0.38f, new Vector3(1.36f, 1.28f, 1.36f), new Vector2(-0.04f, 0.05f), new Vector3(5.4f, 4.8f, 1.3f) }, new GArray { "wall_broken.gltf.glb", (mx + 17.4f), 323.5f, ((PI * 0.5f) - 0.16f), new Vector3(1.35f, 1.08f, 1.35f), Vector2.Zero, new Vector3(5.4f, 4.1f, 1.3f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray gwall = VArr(_it13);
             float gwx = VFloat(gwall[1]);
             float gwz = VFloat(gwall[2]);
@@ -2026,6 +2067,7 @@ public partial class TerritoryBuilder : Node3D
         _harmonize_prop_mats(wag, new Color(0.44f, 0.40f, 0.36f), 0.94f, 0.04f);
         foreach (Variant _it14 in new GArray { new GArray { "wall_corner.gltf.glb", (mx - 18.8f), 312.0f, 0.12f, new Vector3(1.36f, 1.28f, 1.36f), Vector2.Zero }, new GArray { "wall_archedwindow_gated.gltf.glb", (mx - 22.8f), 307.2f, ((PI * 0.5f) + 0.06f), new Vector3(1.36f, 1.36f, 1.36f), Vector2.Zero }, new GArray { "wall_broken.gltf.glb", (mx - 23.2f), 301.5f, ((PI * 0.5f) - 0.08f), new Vector3(1.36f, 1.20f, 1.36f), new Vector2(0.03f, -0.04f) }, new GArray { "wall_cracked.gltf.glb", (mx - 22.4f), 295.5f, ((PI * 0.5f) + 0.22f), new Vector3(1.36f, 1.26f, 1.36f), new Vector2(0.05f, 0.06f) }, new GArray { "wall_broken.gltf.glb", (mx - 18.2f), 291.5f, -0.18f, new Vector3(1.36f, 1.12f, 1.36f), new Vector2(-0.04f, 0.03f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray cw = VArr(_it14);
             float cwx = VFloat(cw[1]);
             float cwz = VFloat(cw[2]);
@@ -2034,6 +2076,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it15 in new GArray { new GArray { "pillar.gltf.glb", (mx - 14.8f), 308.5f, 0.2f, 1.75f }, new GArray { "column.gltf.glb", (mx - 15.2f), 302.0f, 0.8f, 1.15f }, new GArray { "pillar_decorated.gltf.glb", (mx - 14.6f), 295.8f, -0.35f, 1.90f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray cp = VArr(_it15);
             float cpx = VFloat(cp[1]);
             float cpz = VFloat(cp[2]);
@@ -2046,6 +2089,7 @@ public partial class TerritoryBuilder : Node3D
         _vault_box_solid(warren_root, new Vector3((mx - 5.5f), (my + 1.35f), 282.0f), new Vector3(1.1f, 2.9f, 1.5f), _vault_trim_mat, LAYER_OBSTACLES, new Vector3(0.0f, -8.0f, 0.0f));
         foreach (Variant _it16 in new GArray { new GArray { new Vector3((mx - 10.6f), (my - 0.08f), 286.5f), new Vector3(1.5f, 0.85f, 2.4f), 196 }, new GArray { new Vector3((mx - 10.2f), (my - 0.08f), 291.8f), new Vector3(1.6f, 0.90f, 2.5f), 197 }, new GArray { new Vector3((mx - 7.8f), (my - 0.12f), 294.4f), new Vector3(2.8f, 0.82f, 1.4f), 198 }, new GArray { new Vector3((mx - 5.2f), (my - 0.08f), 287.2f), new Vector3(1.3f, 0.78f, 2.2f), 199 } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray rock_cleft = VArr(_it16);
             CavePropFX.spawn_fractured_boulder(warren_root, VVec3(rock_cleft[0]), VVec3(rock_cleft[1]), _vault_rock_mat, VInt(rock_cleft[2]), true);
         }
@@ -2075,6 +2119,7 @@ public partial class TerritoryBuilder : Node3D
         _place_ruin_wall(warren_root, "floor_foundation_allsides.gltf.glb", new Vector3((mx + 20.5f), ((float)(sample_rw_h((mx + 20.5f), 296.0f)) - 0.35f), 296.0f), -0.25f, new Vector3(1.3f, 0.65f, 1.3f), Vector2.Zero, _vault_trim_mat, false);
         foreach (Variant _it17 in new GArray { new GArray { "wall_archedwindow_open.gltf.glb", (mx + 17.0f), 311.5f, -0.15f, new Vector3(1.40f, 1.48f, 1.40f), Vector2.Zero }, new GArray { "wall_corner.gltf.glb", (mx + 22.0f), 308.0f, -0.65f, new Vector3(1.40f, 1.45f, 1.40f), Vector2.Zero }, new GArray { "wall_archedwindow_gated.gltf.glb", (mx + 23.8f), 302.5f, ((-PI * 0.5f) + 0.12f), new Vector3(1.40f, 1.50f, 1.40f), new Vector2(-0.03f, 0.04f) }, new GArray { "wall_broken.gltf.glb", (mx + 23.4f), 296.5f, ((-PI * 0.5f) - 0.14f), new Vector3(1.36f, 1.24f, 1.36f), new Vector2(-0.06f, -0.05f) }, new GArray { "wall_cracked.gltf.glb", (mx + 19.2f), 291.2f, -2.45f, new Vector3(1.36f, 1.36f, 1.36f), Vector2.Zero }, new GArray { "wall_broken.gltf.glb", (mx + 14.2f), 289.0f, 0.22f, new Vector3(1.36f, 1.12f, 1.36f), new Vector2(0.04f, -0.05f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray ew = VArr(_it17);
             float ewx = VFloat(ew[1]);
             float ewz = VFloat(ew[2]);
@@ -2083,6 +2128,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it18 in new GArray { new GArray { "pillar_decorated.gltf.glb", (mx + 13.8f), 305.5f, -0.25f, 1.90f }, new GArray { "column.gltf.glb", (mx + 19.6f), 303.2f, 0.45f, 2.15f }, new GArray { "column.gltf.glb", (mx + 14.5f), 295.0f, 1.10f, 1.05f }, new GArray { "pillar.gltf.glb", (mx + 20.0f), 294.5f, -0.60f, 1.65f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray ep_p = VArr(_it18);
             float epx = VFloat(ep_p[1]);
             float epz = VFloat(ep_p[2]);
@@ -2096,6 +2142,7 @@ public partial class TerritoryBuilder : Node3D
         _harmonize_prop_mats(wt_banner, new Color(0.45f, 0.40f, 0.36f), 0.94f, 0.04f);
         foreach (Variant _it19 in new GArray { -1.0f, 1.0f })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float bp_s = VFloat(_it19);
             _vault_box_solid(warren_root, new Vector3((mx + (bp_s * 6.05f)), (my + 2.35f), 279.6f), new Vector3(2.2f, 5.4f, 2.8f), _vault_wall_mat, LAYER_OBSTACLES, new Vector3(0.0f, (bp_s * 6.0f), 0.0f));
             _place_ruin_wall(warren_root, "pillar_decorated.gltf.glb", new Vector3((mx + (bp_s * 5.70f)), (my - 0.10f), 280.4f), (bp_s * 0.18f), (Vector3.One * 1.95f), new Vector2(0.07f, (bp_s * 0.14f)), _vault_trim_mat, true, new Vector3(1.7f, 5.5f, 1.7f));
@@ -2106,6 +2153,7 @@ public partial class TerritoryBuilder : Node3D
         CavePropFX.spawn_bark_fallen_log(warren_root, new Vector3(mx, (my + 5.45f), 279.2f), 0.04f, 0.0f, 11.2f, 0.40f, 181, _warren_bark_mat, false);
         foreach (Variant _it20 in new GArray { new GArray { "wall_broken.gltf.glb", (mx - 12.6f), 271.5f, 0.15f, new Vector3(1.40f, 1.38f, 1.40f) }, new GArray { "wall_archedwindow_open.gltf.glb", (mx - 5.8f), 267.5f, 0.08f, new Vector3(1.42f, 1.46f, 1.42f) }, new GArray { "wall_cracked.gltf.glb", (mx + 4.8f), 267.0f, -0.12f, new Vector3(1.42f, 1.42f, 1.42f) }, new GArray { "wall_broken.gltf.glb", (mx + 13.0f), 270.8f, -0.22f, new Vector3(1.40f, 1.38f, 1.40f) }, new GArray { "wall_corner.gltf.glb", (mx - 18.2f), 265.0f, 0.55f, new Vector3(1.40f, 1.34f, 1.40f) }, new GArray { "wall_corner.gltf.glb", (mx + 18.8f), 264.5f, -0.60f, new Vector3(1.40f, 1.34f, 1.40f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray crest_w = VArr(_it20);
             float crx = VFloat(crest_w[1]);
             float crz = VFloat(crest_w[2]);
@@ -2114,6 +2162,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it21 in new GArray { new GArray { (mx - 8.8f), 265.0f, 2.15f, new Vector2(0.05f, -0.07f) }, new GArray { (mx + 9.4f), 264.5f, 2.25f, new Vector2(-0.04f, 0.08f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray crest_p = VArr(_it21);
             float cpx = VFloat(crest_p[0]);
             float cpz = VFloat(crest_p[1]);
@@ -2123,10 +2172,12 @@ public partial class TerritoryBuilder : Node3D
         List<GArray> ext_cliffs = new List<GArray> { new GArray { new Vector3((mx - 10.6f), (my + 3.4f), 278.4f), new Vector3(4.2f, 4.1f, 3.8f), 102 }, new GArray { new Vector3((mx - 15.6f), (my + 2.6f), 279.8f), new Vector3(4.5f, 3.4f, 3.8f), 103 }, new GArray { new Vector3((mx + 11.0f), (my + 3.8f), 278.2f), new Vector3(4.3f, 4.6f, 3.8f), 105 }, new GArray { new Vector3((mx + 15.8f), (my + 2.8f), 281.0f), new Vector3(4.2f, 3.6f, 3.8f), 106 }, new GArray { new Vector3(mx, (my + 7.2f), 276.4f), new Vector3(5.2f, 2.8f, 3.8f), 107 }, new GArray { new Vector3((mx - 5.2f), (my + 6.4f), 276.6f), new Vector3(4.2f, 3.0f, 3.6f), 108 }, new GArray { new Vector3((mx + 5.4f), (my + 6.6f), 276.6f), new Vector3(4.3f, 3.1f, 3.6f), 109 }, new GArray { new Vector3((mx - 23.0f), (my + 2.2f), 284.0f), new Vector3(3.8f, 2.8f, 3.6f), 110 }, new GArray { new Vector3((mx + 23.4f), (my + 2.2f), 285.5f), new Vector3(4.0f, 2.8f, 3.8f), 111 } };
         foreach (GArray cl in ext_cliffs)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             CavePropFX.spawn_fractured_boulder(warren_root, VVec3(cl[0]), VVec3(cl[1]), _vault_rock_mat, VInt(cl[2]), true);
         }
         foreach (Variant _it22 in new GArray { new GArray { (mx - 11.2f), 291.2f, "rubble_large.gltf.glb", _vault_rock_mat, -0.8f, new Vector3(1.35f, 1.0f, 1.35f) }, new GArray { (mx + 6.4f), 284.4f, "rubble_large.gltf.glb", _vault_rock_mat, -0.5f, new Vector3(1.35f, 1.05f, 1.35f) }, new GArray { (mx - 7.0f), 319.6f, "rubble_half.gltf.glb", _vault_trim_mat, 0.4f, new Vector3(1.35f, 1.1f, 1.35f) }, new GArray { (mx + 11.2f), 317.4f, "rubble_half.gltf.glb", _vault_trim_mat, -0.6f, new Vector3(1.35f, 1.1f, 1.35f) }, new GArray { (mx - 18.4f), 300.5f, "rubble_large.gltf.glb", _vault_trim_mat, 1.1f, new Vector3(1.25f, 0.9f, 1.25f) }, new GArray { (mx + 18.2f), 298.4f, "rubble_large.gltf.glb", _vault_trim_mat, -0.9f, new Vector3(1.25f, 0.9f, 1.25f) }, new GArray { (mx + 10.6f), 267.8f, "rubble_large.gltf.glb", _vault_rock_mat, 0.35f, new Vector3(1.5f, 1.1f, 1.5f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray rub_ruin = VArr(_it22);
             float rx_p = VFloat(rub_ruin[0]);
             float rz_p = VFloat(rub_ruin[1]);
@@ -2139,6 +2190,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it23 in new GArray { new GArray { new Vector3((mx + 7.2f), (float)(sample_rw_h((mx + 7.2f), 314.6f)), 314.6f), "barrel_small_stack.gltf.glb", -0.45f, 1.58f }, new GArray { new Vector3((mx - 19.2f), (float)(sample_rw_h((mx - 19.2f), 303.8f)), 303.8f), "crates_stacked.gltf.glb", 0.35f, 1.60f }, new GArray { new Vector3((mx - 17.6f), (float)(sample_rw_h((mx - 17.6f), 306.4f)), 306.4f), "keg_decorated.gltf.glb", -0.65f, 1.60f }, new GArray { new Vector3((mx + 16.2f), (float)(sample_rw_h((mx + 16.2f), 307.2f)), 307.2f), "barrel_large_decorated.gltf.glb", -0.75f, 1.62f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray eb_spec = VArr(_it23);
             Vector3 ep = VVec3(eb_spec[0]);
             Node3D en = _place_piece(warren_root, str(eb_spec[1]), ep, VFloat(eb_spec[2]), (Vector3.One * VFloat(eb_spec[3])));
@@ -2147,6 +2199,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it24 in new GArray { new GArray { "Prop_Brick1.gltf", (mx - 6.8f), 317.8f, 0.4f }, new GArray { "Prop_Brick2.gltf", (mx + 7.4f), 317.2f, -0.7f }, new GArray { "Prop_Brick1.gltf", (mx - 16.5f), 298.8f, 1.2f }, new GArray { "Prop_Brick2.gltf", (mx + 17.2f), 301.4f, -0.5f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray brk = VArr(_it24);
             float bx_b = VFloat(brk[1]);
             float bz_b = VFloat(brk[2]);
@@ -2158,16 +2211,19 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it25 in new GArray { new GArray { "Prop_Vine2.gltf", new Vector3((mx - 9.0f), (my + 2.8f), 319.9f), 0.08f }, new GArray { "Prop_Vine1.gltf", new Vector3((mx + 9.0f), (my + 2.8f), 319.2f), -0.10f }, new GArray { "Prop_Vine2.gltf", new Vector3((mx - 21.4f), (my + 2.7f), 306.8f), (PI * 0.5f) }, new GArray { "Prop_Vine1.gltf", new Vector3((mx + 22.6f), (my + 2.9f), 302.4f), (-PI * 0.5f) }, new GArray { "Prop_Vine2.gltf", new Vector3((mx - 5.2f), ((float)(sample_rw_h((mx - 5.2f), 268.0f)) + 2.6f), 268.0f), 0.08f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray vine_ruin = VArr(_it25);
             _place_nature_scene(warren_root, ("res://assets/village/" + str(vine_ruin[0])), VVec3(vine_ruin[1]), VFloat(vine_ruin[2]), 1.25f);
         }
         foreach (Variant eb_i in new GArray { new Vector2(-3.8f, 288.4f), new Vector2(3.8f, 291.2f), new Vector2(-17.8f, 301.2f), new Vector2(15.2f, 301.8f), new Vector2(-4.4f, 316.0f) })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector2 eb = VVec2(eb_i);
             _spawn_articulated_bone(warren_root, new Vector3((mx + eb.X), ((float)(sample_rw_h((mx + eb.X), eb.Y)) + 0.08f), eb.Y), (eb.X * 0.7f), 0.88f);
         }
         foreach (Variant _it26 in new GArray { new Vector2((mx - 24.5f), 312.0f), new Vector2((mx + 25.2f), 305.0f), new Vector2((mx - 21.0f), 286.0f) })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector2 sn_xz = VVec2(_it26);
             float sny = (float)(sample_rw_h(sn_xz.X, sn_xz.Y));
             _place_nature_scene(warren_root, "res://assets/nature_extra/DeadTree_1.gltf", new Vector3(sn_xz.X, (sny - 0.14f), sn_xz.Y), (sn_xz.X * 0.4f), 2.05f);
@@ -2175,18 +2231,21 @@ public partial class TerritoryBuilder : Node3D
         CavePropFX.spawn_vine_batch(warren_root, new List<GDict> { new GDict { { "pos", new Vector3((mx - 2.2f), (my + 4.9f), 279.8f) }, { "len", 2.4f }, { "width", 1.0f }, { "rot", 0.4f } }, new GDict { { "pos", new Vector3((mx + 2.2f), (my + 4.9f), 279.8f) }, { "len", 2.2f }, { "width", 1.0f }, { "rot", 1.8f } }, new GDict { { "pos", new Vector3(mx, (my + 5.1f), 280.0f) }, { "len", 1.5f }, { "width", 0.9f }, { "rot", 2.2f } }, new GDict { { "pos", new Vector3((mx - 7.8f), (my + 3.2f), 282.0f) }, { "len", 1.9f }, { "width", 0.95f }, { "rot", 2.6f } } });
         foreach (Variant _it27 in new GArray { new Vector3((mx - 10.6f), ((float)(sample_rw_h((mx - 10.6f), 323.5f)) + 0.04f), 323.5f), new Vector3((mx + 11.2f), ((float)(sample_rw_h((mx + 11.2f), 322.8f)) + 0.04f), 322.8f), new Vector3((mx - 20.5f), ((float)(sample_rw_h((mx - 20.5f), 315.5f)) + 0.04f), 315.5f), new Vector3((mx + 20.8f), ((float)(sample_rw_h((mx + 20.8f), 313.0f)) + 0.04f), 313.0f) })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector3 sh_pos = VVec3(_it27);
             _place_nature_scene(warren_root, "res://assets/nature/Plant_1.gltf", sh_pos, (sh_pos.X * 0.4f), 1.30f);
         }
         List<Transform3D> rim_ferns = new List<Transform3D>();
         foreach (Variant _it28 in new GArray { new GArray { new Vector3((mx - 5.2f), (float)(sample_rw_h((mx - 5.2f), 286.6f)), 286.6f), 1.35f }, new GArray { new Vector3((mx + 5.8f), (float)(sample_rw_h((mx + 5.8f), 286.6f)), 286.6f), 1.35f }, new GArray { new Vector3((mx - 15.0f), (float)(sample_rw_h((mx - 15.0f), 311.0f)), 311.0f), 1.40f }, new GArray { new Vector3((mx + 14.8f), (float)(sample_rw_h((mx + 14.8f), 310.4f)), 310.4f), 1.40f }, new GArray { new Vector3((mx - 2.6f), (my + 5.2f), 277.6f), 1.45f }, new GArray { new Vector3((mx + 2.6f), (my + 5.2f), 277.6f), 1.45f }, new GArray { new Vector3((mx - 11.6f), (float)(sample_rw_h((mx - 11.6f), 324.2f)), 324.2f), 1.40f }, new GArray { new Vector3((mx + 11.8f), (float)(sample_rw_h((mx + 11.8f), 323.8f)), 323.8f), 1.40f }, new GArray { new Vector3((mx - 24.5f), (float)(sample_rw_h((mx - 24.5f), 298.0f)), 298.0f), 1.55f }, new GArray { new Vector3((mx + 25.0f), (float)(sample_rw_h((mx + 25.0f), 299.5f)), 299.5f), 1.55f }, new GArray { new Vector3((mx - 19.5f), (float)(sample_rw_h((mx - 19.5f), 326.0f)), 326.0f), 1.50f }, new GArray { new Vector3((mx + 19.5f), (float)(sample_rw_h((mx + 19.5f), 325.5f)), 325.5f), 1.50f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray fr = VArr(_it28);
             rim_ferns.Add(new Transform3D(Basis.FromEuler(new Vector3(0.0f, ((float)(rim_ferns.Count) * 1.4f), 0.0f)).Scaled((Vector3.One * VFloat(fr[1]))), VVec3(fr[0])));
         }
         CavePropFX.spawn_gltf_batch(warren_root, "RatRimFerns", "res://assets/nature/Fern_1.gltf", rim_ferns);
         foreach (Variant _it29 in new GArray { new GArray { new Vector2((mx - 45.0f), 328.0f), new Vector3(3.6f, 2.3f, 3.2f), 1101 }, new GArray { new Vector2((mx - 46.5f), 296.0f), new Vector3(3.8f, 2.6f, 3.2f), 1102 }, new GArray { new Vector2((mx + 45.0f), 322.0f), new Vector3(3.6f, 2.4f, 3.2f), 1103 }, new GArray { new Vector2((mx + 46.5f), 292.0f), new Vector3(3.7f, 2.5f, 3.3f), 1104 }, new GArray { new Vector2((mx - 36.0f), 266.0f), new Vector3(3.8f, 2.8f, 3.4f), 1105 }, new GArray { new Vector2((mx + 37.5f), 265.0f), new Vector3(3.7f, 2.7f, 3.2f), 1106 }, new GArray { new Vector2((mx - 20.0f), 254.0f), new Vector3(3.2f, 2.1f, 2.8f), 1107 }, new GArray { new Vector2((mx + 20.5f), 253.0f), new Vector3(3.3f, 2.2f, 2.9f), 1108 }, new GArray { new Vector2((mx - 26.0f), 360.0f), new Vector3(3.0f, 1.7f, 2.8f), 1109 }, new GArray { new Vector2((mx + 27.0f), 358.0f), new Vector3(3.1f, 1.8f, 2.9f), 1110 } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray out_rock = VArr(_it29);
             Vector2 or_xz = VVec2(out_rock[0]);
             Vector3 or_rad = VVec3(out_rock[1]);
@@ -2195,12 +2254,14 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it30 in new GArray { new Vector2((mx - 47.0f), 344.0f), new Vector2((mx + 48.0f), 340.0f), new Vector2((mx - 49.0f), 310.0f), new Vector2((mx + 49.0f), 306.0f), new Vector2((mx - 40.0f), 264.0f), new Vector2((mx + 41.0f), 263.0f), new Vector2((mx - 34.0f), 366.0f), new Vector2((mx + 35.0f), 364.0f) })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector2 perim_tree = VVec2(_it30);
             float pty = (float)(sample_rw_h(perim_tree.X, perim_tree.Y));
             _place_nature_scene(warren_root, "res://assets/nature_extra/DeadTree_1.gltf", new Vector3(perim_tree.X, (pty - 0.16f), perim_tree.Y), (perim_tree.X * 0.35f), 2.25f);
         }
         foreach (Variant _it31 in new GArray { -1.0f, 1.0f })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float bg_s = VFloat(_it31);
             float bgx = (mx + (bg_s * 6.4f));
             float bgy = ((float)(sample_rw_h(bgx, 354.5f)) - 0.15f);
@@ -2210,6 +2271,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it32 in new GArray { new GArray { "wall_archedwindow_open.gltf.glb", (mx - 10.2f), 354.0f, 0.08f, new Vector3(1.42f, 1.46f, 1.42f), new Vector2(0.02f, -0.04f) }, new GArray { "wall_broken.gltf.glb", (mx - 15.2f), 351.2f, 0.38f, new Vector3(1.38f, 1.28f, 1.38f), new Vector2(0.04f, -0.06f) }, new GArray { "wall_corner.gltf.glb", (mx - 20.4f), 347.8f, 0.65f, new Vector3(1.38f, 1.24f, 1.38f), Vector2.Zero }, new GArray { "wall_broken.gltf.glb", (mx - 26.0f), 342.0f, (PI * 0.42f), new Vector3(1.35f, 1.15f, 1.35f), new Vector2(0.03f, 0.04f) }, new GArray { "wall_archedwindow_open.gltf.glb", (mx + 10.2f), 353.6f, -0.10f, new Vector3(1.42f, 1.46f, 1.42f), new Vector2(-0.02f, 0.04f) }, new GArray { "wall_cracked.gltf.glb", (mx + 15.4f), 350.6f, -0.36f, new Vector3(1.38f, 1.32f, 1.38f), new Vector2(-0.03f, 0.05f) }, new GArray { "wall_corner.gltf.glb", (mx + 20.8f), 346.8f, -0.72f, new Vector3(1.38f, 1.26f, 1.38f), Vector2.Zero }, new GArray { "wall_archedwindow_gated.gltf.glb", (mx + 25.8f), 340.5f, (-PI * 0.38f), new Vector3(1.35f, 1.22f, 1.35f), new Vector2(-0.04f, -0.03f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray barb_w = VArr(_it32);
             float bwx = VFloat(barb_w[1]);
             float bwz = VFloat(barb_w[2]);
@@ -2226,12 +2288,14 @@ public partial class TerritoryBuilder : Node3D
         _add_box_body(warren_root, new Vector3((mx - 12.6f), (bwag_y + 1.25f), 338.8f), new Vector3(2.4f, 2.5f, 2.4f), LAYER_OBSTACLES);
         foreach (Variant _it33 in new GArray { (mx - 12.2f), (mx - 16.6f), (mx - 21.0f), (mx - 25.4f) })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float aq_x = VFloat(_it33);
             float aqy = ((float)(sample_rw_h(aq_x, 281.6f)) - 0.20f);
             _place_ruin_wall(warren_root, "wall_arched.gltf.glb", new Vector3(aq_x, aqy, 281.6f), 0.06f, new Vector3(1.38f, 1.42f, 1.38f), Vector2.Zero, _vault_wall_mat, true, new Vector3(5.6f, 5.1f, 1.3f));
         }
         foreach (Variant _it34 in new GArray { new GArray { "wall_corner.gltf.glb", (mx - 37.5f), 320.5f, 0.14f, new Vector3(1.38f, 1.28f, 1.38f), Vector2.Zero }, new GArray { "wall_archedwindow_open.gltf.glb", (mx - 38.8f), 314.5f, ((PI * 0.5f) - 0.06f), new Vector3(1.38f, 1.36f, 1.38f), new Vector2(0.03f, -0.04f) }, new GArray { "wall_broken.gltf.glb", (mx - 39.2f), 308.0f, ((PI * 0.5f) + 0.12f), new Vector3(1.38f, 1.22f, 1.38f), new Vector2(0.04f, 0.05f) }, new GArray { "wall_cracked.gltf.glb", (mx - 38.4f), 301.0f, ((PI * 0.5f) - 0.15f), new Vector3(1.38f, 1.28f, 1.38f), new Vector2(-0.04f, 0.04f) }, new GArray { "wall_broken.gltf.glb", (mx - 33.5f), 294.5f, -0.18f, new Vector3(1.38f, 1.15f, 1.38f), new Vector2(0.03f, -0.05f) }, new GArray { "wall_broken.gltf.glb", (mx - 28.0f), 323.0f, 0.24f, new Vector3(1.35f, 1.12f, 1.35f), Vector2.Zero } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray gran_w = VArr(_it34);
             float grx = VFloat(gran_w[1]);
             float grz = VFloat(gran_w[2]);
@@ -2240,6 +2304,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it35 in new GArray { new GArray { "pillar.gltf.glb", (mx - 32.5f), 314.0f, 0.3f, 1.85f }, new GArray { "column.gltf.glb", (mx - 32.8f), 306.5f, -0.4f, 1.18f }, new GArray { "pillar_decorated.gltf.glb", (mx - 32.2f), 299.5f, 0.6f, 1.95f }, new GArray { "column.gltf.glb", (mx - 27.2f), 310.0f, 1.2f, 1.65f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray gp_w = VArr(_it35);
             float pxw = VFloat(gp_w[1]);
             float pzw = VFloat(gp_w[2]);
@@ -2255,6 +2320,7 @@ public partial class TerritoryBuilder : Node3D
         _place_ruin_wall(warren_root, "floor_foundation_allsides.gltf.glb", new Vector3(btx, (bty - 0.10f), btz), 0.12f, new Vector3(2.40f, 1.10f, 2.40f), Vector2.Zero, _vault_trim_mat, false);
         foreach (Variant _it36 in new GArray { new GArray { "wall_corner.gltf.glb", (btx + 3.1f), (btz + 3.1f), -0.55f, new Vector3(1.42f, 1.50f, 1.42f) }, new GArray { "wall_archedwindow_gated.gltf.glb", (btx + 4.1f), (btz - 2.2f), ((-PI * 0.5f) + 0.10f), new Vector3(1.42f, 1.50f, 1.42f) }, new GArray { "wall_broken.gltf.glb", (btx - 2.2f), (btz - 4.1f), -2.90f, new Vector3(1.38f, 1.44f, 1.38f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray bt_l = VArr(_it36);
             _place_ruin_wall(warren_root, str(bt_l[0]), new Vector3(VFloat(bt_l[1]), bty, VFloat(bt_l[2])), VFloat(bt_l[3]), VVec3(bt_l[4]), Vector2.Zero, _vault_wall_mat, true, new Vector3(5.4f, 5.2f, 1.3f));
         }
@@ -2267,6 +2333,7 @@ public partial class TerritoryBuilder : Node3D
         _place_nature_scene(warren_root, "res://assets/village/Prop_Vine2.gltf", new Vector3((btx + 3.2f), (bty + 7.2f), (btz - 2.0f)), (-PI * 0.5f), 1.70f);
         foreach (Variant _it37 in new GArray { new GArray { "wall_arched.gltf.glb", (mx + 36.2f), 314.0f, -0.35f, new Vector3(1.38f, 1.38f, 1.38f) }, new GArray { "wall_broken.gltf.glb", (mx + 37.8f), 294.0f, ((-PI * 0.5f) - 0.18f), new Vector3(1.38f, 1.24f, 1.38f) }, new GArray { "wall_cracked.gltf.glb", (mx + 31.8f), 287.5f, 0.25f, new Vector3(1.38f, 1.28f, 1.38f) }, new GArray { "wall_broken.gltf.glb", (mx + 29.0f), 321.5f, -0.28f, new Vector3(1.35f, 1.15f, 1.35f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray ab_w = VArr(_it37);
             float awx = VFloat(ab_w[1]);
             float awz = VFloat(ab_w[2]);
@@ -2276,6 +2343,7 @@ public partial class TerritoryBuilder : Node3D
         _place_nature_scene(warren_root, "res://assets/nature_extra/DeadTree_1.gltf", new Vector3((mx + 35.5f), ((float)(sample_rw_h((mx + 35.5f), 309.0f)) - 0.16f), 309.0f), -0.95f, 2.20f);
         foreach (Variant _it38 in new GArray { new GArray { "wall_corner.gltf.glb", (mx - 26.0f), 266.0f, 0.35f, new Vector3(1.42f, 1.48f, 1.42f) }, new GArray { "wall_broken.gltf.glb", (mx - 33.5f), 270.0f, 0.18f, new Vector3(1.38f, 1.26f, 1.38f) }, new GArray { "wall_archedwindow_open.gltf.glb", (mx + 27.0f), 265.0f, -0.32f, new Vector3(1.42f, 1.48f, 1.42f) }, new GArray { "wall_broken.gltf.glb", (mx + 34.5f), 269.0f, -0.15f, new Vector3(1.38f, 1.26f, 1.38f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray hill_r = VArr(_it38);
             float hrx = VFloat(hill_r[1]);
             float hrz = VFloat(hill_r[2]);
@@ -2284,17 +2352,19 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it39 in new GArray { new GArray { (mx - 24.5f), 264.5f, 2.20f }, new GArray { (mx + 25.5f), 263.5f, 2.25f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray hill_p = VArr(_it39);
             float hpx = VFloat(hill_p[0]);
             float hpz = VFloat(hill_p[1]);
             _place_ruin_wall(warren_root, "pillar_decorated.gltf.glb", new Vector3(hpx, ((float)(sample_rw_h(hpx, hpz)) - 0.50f), hpz), (hpx * 0.15f), (Vector3.One * VFloat(hill_p[2])), new Vector2(0.04f, -0.05f), _vault_trim_mat, true, new Vector3(1.8f, 6.0f, 1.8f));
         }
-        _build_rat_swamp_surroundings(warren_root, mx, my, WorldLandmarks.RAT_SWAMP_WATER_Y, Callable.From<float, float, float>((x, z) => (float)sample_rw_h(x, z)));
+        await BuildRatSwamp(warren_root, mx, my, WorldLandmarks.RAT_SWAMP_WATER_Y, Callable.From<float, float, float>((x, z) => (float)sample_rw_h(x, z)), boot);
         _warren_interior = new Node3D();
         _warren_interior.Name = "WarrenInterior";
         warren_root.AddChild(_warren_interior);
         foreach (Variant _it40 in new GArray { new GArray { "RatVaultProbe", new Vector3(mx, (vy + 5.0f), 243.5f), new Vector3(106.0f, 18.0f, 52.0f) }, new GArray { "RatSanctumProbe", new Vector3(mx, (sy + 7.0f), 196.0f), new Vector3(58.0f, 18.0f, 44.0f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray pr_spec = VArr(_it40);
             ReflectionProbe probe = new ReflectionProbe();
             probe.Name = str(pr_spec[0]);
@@ -2324,6 +2394,7 @@ public partial class TerritoryBuilder : Node3D
         _place_ruin_wall(_warren_interior, "wall_broken.gltf.glb", new Vector3((mx + 9.2f), (ry_261 - 0.45f), 263.0f), ((-PI * 0.5f) - 0.22f), new Vector3(1.0f, 0.92f, 1.0f), new Vector2(-0.05f, 0.08f), _vault_wall_mat, false);
         for (int df_i = 0; df_i < 4; df_i++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float dfz = (274.5f - ((float)(df_i) * 4.2f));
             float dfx = ((mx + lerpf(0.2f, 3.6f, ((float)(df_i) / 3.0f))) + (((((df_i % 2) == 0)) ? 0.6f : -0.5f)));
             float dfy = (WorldLandmarks.sample_rat_warren_floor(dfz).W - 0.04f);
@@ -2348,6 +2419,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it41 in new GArray { new Vector2((mx - 4.4f), 248.0f), new Vector2((mx + 4.1f), 241.8f), new Vector2((mx - 7.8f), 241.0f), new Vector2((mx + 8.2f), 242.8f), new Vector2((mx - 6.6f), 249.8f), new Vector2((mx + 6.4f), 249.5f) })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector2 rub_xy = VVec2(_it41);
             Node3D rb = _place_piece(_warren_interior, "rubble_large.gltf.glb", new Vector3(rub_xy.X, (vy - 0.22f), rub_xy.Y), (rub_xy.X * 0.37f), new Vector3(0.84f, 0.42f, 0.84f));
             if ((rb != null))
@@ -2360,6 +2432,7 @@ public partial class TerritoryBuilder : Node3D
         _place_ruin_wall(_warren_interior, "wall_broken.gltf.glb", new Vector3((mx - 12.8f), (vy - 0.30f), 249.0f), ((PI * 0.5f) + 0.18f), new Vector3(1.0f, 0.85f, 1.0f), new Vector2(0.05f, -0.06f), _vault_wall_mat, false);
         foreach (Variant _it42 in new GArray { new GArray { (mx - 3.2f), 232.0f, 0.5f }, new GArray { (mx + 3.0f), 231.8f, -0.4f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray dr_p = VArr(_it42);
             Node3D dr_n = _place_piece(_warren_interior, "rubble_half.gltf.glb", new Vector3(VFloat(dr_p[0]), (vy - 0.15f), VFloat(dr_p[1])), VFloat(dr_p[2]), new Vector3(1.15f, 0.85f, 1.15f));
             if ((dr_n != null))
@@ -2412,6 +2485,7 @@ public partial class TerritoryBuilder : Node3D
         _add_flicker_light(_warren_interior, new Vector3((mx - 1.6f), (vy + 2.0f), 232.5f), new Color(0.22f, 0.64f, 0.58f), 1.6f, 14.5f);
         foreach (Variant _it43 in new GArray { new GArray { new Vector3((mx - 3.6f), 23.8f, 244.5f), new Vector3(2.2f, 1.35f, 3.8f), 315 }, new GArray { new Vector3((mx + 3.6f), 23.8f, 244.5f), new Vector3(2.2f, 1.35f, 3.8f), 316 }, new GArray { new Vector3(mx, 23.8f, (244.5f - 3.6f)), new Vector3(3.8f, 1.35f, 2.2f), 317 }, new GArray { new Vector3(mx, 23.8f, (244.5f + 3.6f)), new Vector3(3.8f, 1.35f, 2.2f), 318 } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray ic = VArr(_it43);
             CavePropFX.spawn_fractured_boulder(_warren_interior, VVec3(ic[0]), VVec3(ic[1]), _vault_rock_mat, VInt(ic[2]), false);
         }
@@ -2422,6 +2496,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it44 in new GArray { -1.0f, 1.0f })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float gr_s = VFloat(_it44);
             _vault_box_mesh(_warren_interior, new Vector3((mx + (gr_s * 3.1f)), 24.0f, 244.5f), new Vector3(0.75f, 0.85f, 6.8f), _vault_trim_mat);
             _vault_box_mesh(_warren_interior, new Vector3(mx, 24.0f, (244.5f + (gr_s * 3.1f))), new Vector3(6.8f, 0.85f, 0.75f), _vault_trim_mat);
@@ -2463,6 +2538,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it45 in new GArray { -1.55f, 1.55f })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float gz_off = VFloat(_it45);
             CavePropFX.spawn_fractured_boulder(_warren_interior, new Vector3((mx - 18.0f), (vy + 1.8f), (238.2f + (gz_off * 1.45f))), new Vector3(1.9f, 2.9f, 1.9f), _vault_rock_mat, (750 + (int)((gz_off * 10.0f))), true);
         }
@@ -2483,6 +2559,7 @@ public partial class TerritoryBuilder : Node3D
         }
         for (int dock_i = 0; dock_i < 3; dock_i++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float dz = (242.8f + ((float)(dock_i) * 0.62f));
             CavePropFX.spawn_bark_fallen_log(_warren_interior, new Vector3(-278.4f, (vy - 0.04f), dz), (0.06f * (float)((dock_i - 1))), 0.0f, 3.8f, 0.20f, (710 + dock_i), _warren_bark_mat, true);
         }
@@ -2515,6 +2592,7 @@ public partial class TerritoryBuilder : Node3D
         _add_flicker_light(_warren_interior, new Vector3(-280.0f, 14.8f, 243.5f), new Color(0.22f, 0.62f, 0.58f), 1.8f, 16.0f);
         foreach (Variant _it46 in new GArray { new GArray { new Vector3(-212.5f, vy, 242.5f), 0.36f, 5.4f, 4.1f }, new GArray { new Vector3(-203.0f, vy, 241.5f), -0.34f, 5.7f, 4.4f }, new GArray { new Vector3(-207.0f, vy, 229.0f), 1.05f, 5.3f, 4.1f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray sh_spec = VArr(_it46);
             _vault_timber_bent(_warren_interior, VVec3(sh_spec[0]), VFloat(sh_spec[3]), VFloat(sh_spec[2]), VFloat(sh_spec[1]), (int)(absf((VVec3(sh_spec[0])).Z)));
         }
@@ -2527,6 +2605,7 @@ public partial class TerritoryBuilder : Node3D
         _vault_post_torch(_warren_interior, new Vector3(-200.5f, vy, 245.6f), -1.10f, 636, 2.1f, 15.5f);
         foreach (Variant _it47 in new GArray { new GArray { new Vector3(-193.0f, (vy + 2.6f), 236.5f), new Vector3(3.6f, 2.8f, 3.4f), 601 }, new GArray { new Vector3(-192.5f, (vy + 2.8f), 247.5f), new Vector3(3.8f, 3.0f, 3.5f), 602 }, new GArray { new Vector3(-204.5f, (vy + 1.4f), 249.8f), new Vector3(3.2f, 2.4f, 2.8f), 604 } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray eb_boulder = VArr(_it47);
             CavePropFX.spawn_fractured_boulder(_warren_interior, VVec3(eb_boulder[0]), VVec3(eb_boulder[1]), _vault_rock_mat, VInt(eb_boulder[2]), true);
         }
@@ -2540,6 +2619,7 @@ public partial class TerritoryBuilder : Node3D
         _harmonize_prop_mats(e_bar, new Color(0.42f, 0.38f, 0.34f), 0.95f, 0.03f);
         foreach (Variant _it48 in new GArray { new Vector3(-205.5f, (vy + 0.08f), 242.5f), new Vector3(-201.5f, (vy + 0.08f), 236.8f), new Vector3(-199.5f, (vy + 0.08f), 240.0f) })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector3 eb_spot = VVec3(_it48);
             _spawn_articulated_bone(_warren_interior, eb_spot, (eb_spot.Z * 0.4f), 0.95f);
         }
@@ -2550,6 +2630,7 @@ public partial class TerritoryBuilder : Node3D
         _add_box_body(_warren_interior, new Vector3(-228.5f, n_cy, 217.5f), new Vector3(9.5f, 1.0f, (n_slope_len + 2.0f)), LAYER_TERRAIN, -n_pitch, 0.15f);
         foreach (Variant _it49 in new GArray { new GArray { new Vector3(-251.5f, WorldLandmarks.sample_rat_warren_floor(223.5f).W, 223.5f), 4.0f, 5.2f, ((PI * 0.5f) - 0.35f) }, new GArray { new Vector3(-248.5f, WorldLandmarks.sample_rat_warren_floor(212.5f).W, 212.5f), 4.1f, 5.4f, ((PI * 0.5f) + 0.25f) }, new GArray { new Vector3(-226.0f, WorldLandmarks.sample_rat_warren_floor(222.0f).W, 222.0f), 4.2f, 5.4f, ((PI * 0.5f) + 0.36f) }, new GArray { new Vector3(-228.8f, WorldLandmarks.sample_rat_warren_floor(211.0f).W, 211.0f), 4.2f, 5.5f, ((PI * 0.5f) - 0.28f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray b_spec = VArr(_it49);
             _vault_timber_bent(_warren_interior, VVec3(b_spec[0]), VFloat(b_spec[1]), VFloat(b_spec[2]), VFloat(b_spec[3]), (int)((VVec3(b_spec[0])).Z));
         }
@@ -2571,6 +2652,7 @@ public partial class TerritoryBuilder : Node3D
         _spawn_vault_crystal_cluster(_warren_interior, new Vector3((mx - 15.8f), 9.15f, 188.0f), 5, 525);
         foreach (Variant _it50 in new GArray { new GArray { (mx - 4.2f), 201.5f, 0.4f }, new GArray { (mx + 4.4f), 200.5f, -0.5f }, new GArray { (mx - 5.2f), 192.0f, -0.3f }, new GArray { (mx + 5.0f), 191.0f, 0.7f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray rub_n = VArr(_it50);
             Node3D rn = _place_piece(_warren_interior, "rubble_large.gltf.glb", new Vector3(VFloat(rub_n[0]), (sy - 0.16f), VFloat(rub_n[1])), VFloat(rub_n[2]), new Vector3(1.15f, 0.55f, 1.15f));
             if ((rn != null))
@@ -2580,11 +2662,13 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it51 in new GArray { new GArray { new Vector3((mx - 12.2f), (sy + 6.2f), 201.0f), 0.35f, 1.18f, 15.2f, 0.42f, 901 }, new GArray { new Vector3((mx + 12.6f), (sy + 6.2f), 199.5f), -0.42f, 1.16f, 15.4f, 0.44f, 902 }, new GArray { new Vector3((mx - 13.0f), (sy + 6.0f), 190.5f), 0.62f, 1.20f, 14.8f, 0.40f, 903 }, new GArray { new Vector3((mx + 12.2f), (sy + 6.2f), 188.0f), -0.55f, 1.18f, 15.0f, 0.38f, 904 } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray root_arc = VArr(_it51);
             CavePropFX.spawn_bark_fallen_log(_warren_interior, VVec3(root_arc[0]), VFloat(root_arc[1]), VFloat(root_arc[2]), VFloat(root_arc[3]), VFloat(root_arc[4]), VInt(root_arc[5]), _warren_bark_mat, false);
         }
         foreach (Variant _it52 in new GArray { new GArray { new Vector3((mx - 12.0f), (sy + 1.4f), 204.5f), new Vector3(2.8f, 3.0f, 2.6f), 911 }, new GArray { new Vector3((mx + 12.6f), (sy + 1.6f), 202.0f), new Vector3(3.0f, 3.2f, 2.8f), 912 }, new GArray { new Vector3((mx + 14.2f), (sy + 1.8f), 191.5f), new Vector3(3.2f, 3.4f, 3.0f), 913 } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray perim_b = VArr(_it52);
             CavePropFX.spawn_fractured_boulder(_warren_interior, VVec3(perim_b[0]), VVec3(perim_b[1]), _vault_rock_mat, VInt(perim_b[2]), true);
         }
@@ -2593,6 +2677,7 @@ public partial class TerritoryBuilder : Node3D
         float dais_y = (sy + 1.45f);
         foreach (Variant _it53 in new GArray { new Vector2(-4.4f, 180.6f), new Vector2(4.4f, 180.6f), new Vector2(-7.8f, 182.2f), new Vector2(7.8f, 182.2f), new Vector2(0.0f, 178.0f) })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector2 rub_off = VVec2(_it53);
             CavePropFX.spawn_fractured_boulder(_warren_interior, new Vector3((mx + rub_off.X), (dais_y + 1.2f), rub_off.Y), new Vector3(2.8f, 2.8f, 2.4f), _vault_rock_mat, (int)((absf(rub_off.Y) + rub_off.X)), true);
         }
@@ -2605,6 +2690,7 @@ public partial class TerritoryBuilder : Node3D
         CavePropFX.spawn_bark_fallen_log(_warren_interior, new Vector3((mx + 0.4f), (altar_y + 0.55f), 182.1f), 1.42f, 0.14f, 4.2f, 0.22f, 983, _warren_bark_mat, false);
         foreach (Variant _it54 in new GArray { new GArray { new Vector3((mx - 1.4f), (altar_y + 0.10f), 182.0f), 0.45f, 1.15f }, new GArray { new Vector3((mx + 1.6f), (altar_y + 0.12f), 181.8f), -0.82f, 1.25f }, new GArray { new Vector3((mx + 0.1f), (altar_y + 0.14f), 183.0f), 1.30f, 1.20f }, new GArray { new Vector3((mx - 2.6f), (altar_y + 0.10f), 182.6f), -0.35f, 1.05f }, new GArray { new Vector3((mx + 2.8f), (altar_y + 0.10f), 182.8f), 0.90f, 1.08f }, new GArray { new Vector3((mx + 0.6f), (altar_y + 0.45f), 181.2f), 2.15f, 0.95f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray nb = VArr(_it54);
             _spawn_articulated_bone(_warren_interior, VVec3(nb[0]), VFloat(nb[1]), VFloat(nb[2]));
         }
@@ -2619,6 +2705,7 @@ public partial class TerritoryBuilder : Node3D
         _add_flicker_light(_warren_interior, new Vector3((mx - 2.8f), (altar_y + 1.8f), 181.2f), new Color(0.20f, 0.68f, 0.62f), 2.1f, 18.0f);
         foreach (Variant _it55 in new GArray { new GArray { "barrel_small_stack.gltf.glb", new Vector3((mx - 6.8f), (sy - 0.02f), 182.8f), 0.4f, 1.58f, new Vector3(2.4f, 2.6f, 2.4f) }, new GArray { "keg_decorated.gltf.glb", new Vector3((mx + 6.6f), (sy - 0.02f), 183.0f), -0.6f, 1.58f, new Vector3(2.4f, 2.6f, 2.4f) }, new GArray { "barrel_large_decorated.gltf.glb", new Vector3((mx - 8.2f), (vy - 0.02f), 252.6f), -0.45f, 1.55f, new Vector3(2.4f, 2.6f, 2.4f) }, new GArray { "crates_stacked.gltf.glb", new Vector3((mx - 8.5f), (sy - 0.02f), 201.0f), 0.35f, 1.55f, new Vector3(2.5f, 2.7f, 2.5f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray prop_spec = VArr(_it55);
             Node3D pnode = _place_piece(_warren_interior, str(prop_spec[0]), VVec3(prop_spec[1]), VFloat(prop_spec[2]), (Vector3.One * VFloat(prop_spec[3])));
             _harmonize_prop_mats(pnode, new Color(0.40f, 0.37f, 0.34f), 0.95f, 0.03f);
@@ -2627,6 +2714,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it56 in new GArray { new GArray { new Vector3((mx - 2.1f), (vy + 0.09f), 234.5f), 0.5f, 0.85f }, new GArray { new Vector3((mx + 2.2f), (vy + 0.09f), 237.8f), -1.1f, 0.78f }, new GArray { new Vector3((mx - 6.8f), (vy + 0.09f), 249.6f), 1.7f, 0.82f }, new GArray { new Vector3((mx + 6.6f), (vy + 0.09f), 249.4f), -0.4f, 0.90f }, new GArray { new Vector3((mx - 5.2f), (sy + 0.09f), 196.0f), 0.9f, 0.95f }, new GArray { new Vector3((mx + 5.8f), (sy + 0.09f), 193.0f), -1.3f, 0.92f } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray rbone = VArr(_it56);
             _spawn_articulated_bone(_warren_interior, VVec3(rbone[0]), VFloat(rbone[1]), VFloat(rbone[2]));
         }
@@ -2635,6 +2723,7 @@ public partial class TerritoryBuilder : Node3D
         List<Transform3D> wmush_xfs = new List<Transform3D>();
         foreach (Variant _it57 in new GArray { new Vector3((mx - 7.8f), vy, 239.4f), new Vector3((mx + 7.8f), vy, 239.8f), new Vector3((mx - 7.2f), vy, 250.2f), new Vector3((mx + 7.2f), vy, 250.6f), new Vector3(-206.0f, vy, 237.5f), new Vector3(-202.0f, vy, 246.5f), new Vector3(-198.5f, (vy + 1.50f), 239.0f), new Vector3(-196.0f, (vy + 1.50f), 246.0f), new Vector3(-271.0f, vy, 238.5f), new Vector3((mx + 9.0f), sy, 203.0f), new Vector3((mx - 1.8f), vy, 233.2f), new Vector3((mx + 1.9f), altar_y, 182.8f), new Vector3((mx - 2.1f), altar_y, 182.4f) })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector3 m_pos = VVec3(_it57);
             Basis bm = Basis.FromEuler(new Vector3(0.0f, ((float)(wmush_xfs.Count) * 1.4f), 0.0f)).Scaled((Vector3.One * 1.30f));
             wmush_xfs.Add(new Transform3D(bm, m_pos));
@@ -2643,6 +2732,7 @@ public partial class TerritoryBuilder : Node3D
         List<Transform3D> rpeb_xfs = new List<Transform3D>();
         foreach (Variant _it58 in new GArray { new Vector3((mx - 2.2f), vy, 245.5f), new Vector3((mx + 2.4f), vy, 242.6f), new Vector3((mx - 1.5f), vy, 238.0f), new Vector3((mx + 1.8f), vy, 234.0f), new Vector3((mx - 6.4f), vy, 242.5f), new Vector3((mx + 6.4f), vy, 242.5f), new Vector3(-272.0f, vy, 244.0f), new Vector3(-204.0f, vy, 241.0f), new Vector3((mx - 4.0f), sy, 198.0f), new Vector3((mx + 4.0f), sy, 192.0f) })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector3 p_pos = VVec3(_it58);
             float k = (float)(rpeb_xfs.Count);
             float s = (0.50f + (0.25f * fmod((k * 0.41f), 1.0f)));
@@ -2672,7 +2762,9 @@ public partial class TerritoryBuilder : Node3D
         }
     }
 
-    public void _build_rat_swamp_surroundings(Node3D warren_root, float mx, float my, float sw_y, Callable sample_rw_h)
+    public void _build_rat_swamp_surroundings(Node3D warren_root, float mx, float my, float sw_y, Callable sample_rw_h) => BuildRatSwamp(warren_root, mx, my, sw_y, sample_rw_h, null).GetAwaiter().GetResult();
+
+    private async Task BuildRatSwamp(Node3D warren_root, float mx, float my, float sw_y, Callable sample_rw_h, DesktopWorldBoot boot)
     {
         PlaneMesh swamp_sheet = new PlaneMesh();
         swamp_sheet.Size = new Vector2(220.0f, 180.0f);
@@ -2687,6 +2779,7 @@ public partial class TerritoryBuilder : Node3D
         warren_root.AddChild(swamp_mi);
         foreach (Variant _it59 in new GArray { -1.0f, 1.0f })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float br_s = VFloat(_it59);
             float bpx = (mx + (br_s * 4.8f));
             float bpy = (VFloat(sample_rw_h.Call(bpx, 372.5f)) - 0.15f);
@@ -2698,6 +2791,7 @@ public partial class TerritoryBuilder : Node3D
         List<GArray> docks = new List<GArray> { new GArray { "res://assets/fishing/platform-planks.glb", new Vector3((mx - 12.0f), (sw_y + 0.08f), 344.2f), (PI * 0.5f), new Vector3(1.25f, 1.0f, 1.25f), new Vector3(5.0f, 0.6f, 2.6f) }, new GArray { "res://assets/fishing/structure-platform-dock.glb", new Vector3((mx - 17.5f), (sw_y + 0.08f), 344.2f), (PI * 0.5f), new Vector3(1.20f, 1.05f, 1.20f), new Vector3(6.2f, 0.8f, 2.8f) }, new GArray { "res://assets/fishing/platform-planks.glb", new Vector3((mx - 23.4f), (sw_y + 0.05f), 344.0f), ((PI * 0.5f) - 0.05f), new Vector3(1.25f, 1.0f, 1.25f), new Vector3(4.8f, 0.6f, 2.4f) }, new GArray { "res://assets/fishing/structure-platform-dock-small.glb", new Vector3((mx - 29.2f), (sw_y + 0.06f), 343.6f), 0.14f, new Vector3(1.22f, 1.05f, 1.22f), new Vector3(3.6f, 0.8f, 3.6f) }, new GArray { "res://assets/fishing/platform-planks.glb", new Vector3((mx + 12.2f), (sw_y + 0.08f), 340.0f), (-PI * 0.5f), new Vector3(1.25f, 1.0f, 1.25f), new Vector3(5.0f, 0.6f, 2.6f) }, new GArray { "res://assets/fishing/structure-platform-dock.glb", new Vector3((mx + 18.0f), (sw_y + 0.08f), 340.0f), ((-PI * 0.5f) - 0.03f), new Vector3(1.20f, 1.05f, 1.20f), new Vector3(6.2f, 0.8f, 2.8f) }, new GArray { "res://assets/fishing/structure-platform-dock-small.glb", new Vector3((mx + 24.4f), (sw_y + 0.05f), 340.6f), -0.18f, new Vector3(1.22f, 1.05f, 1.22f), new Vector3(3.6f, 0.8f, 3.6f) }, new GArray { "res://assets/fishing/platform.glb", new Vector3((mx + 30.2f), (sw_y - 0.02f), 341.4f), 0.25f, new Vector3(1.20f, 1.0f, 1.20f), new Vector3(3.2f, 0.6f, 3.2f) } };
         foreach (GArray dk in docks)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             Vector3 dk_pos = VVec3(dk[1]);
             Node3D dk_n = _place_ruin_wall(warren_root, str(dk[0]), dk_pos, VFloat(dk[2]), VVec3(dk[3]), Vector2.Zero, null, true, VVec3(dk[4]));
             _harmonize_prop_mats(dk_n, swamp_timber_color, 0.94f, 0.04f);
@@ -2716,6 +2810,7 @@ public partial class TerritoryBuilder : Node3D
         _vault_post_torch(warren_root, new Vector3((mx + 24.4f), (sw_y + 0.12f), 339.2f), -0.5f, 812, 1.85f, 13.5f);
         foreach (Variant _it60 in new GArray { new GArray { "wall_archedwindow_open.gltf.glb", (mx - 44.5f), 353.0f, 0.35f, new Vector3(1.38f, 1.42f, 1.38f), new Vector2(0.05f, -0.06f) }, new GArray { "wall_broken.gltf.glb", (mx - 49.5f), 348.0f, 0.92f, new Vector3(1.36f, 1.26f, 1.36f), new Vector2(-0.04f, 0.05f) }, new GArray { "wall_cracked.gltf.glb", (mx - 41.0f), 358.5f, -0.25f, new Vector3(1.36f, 1.24f, 1.36f), Vector2.Zero }, new GArray { "wall_arched.gltf.glb", (mx - 51.0f), 304.0f, ((PI * 0.5f) + 0.14f), new Vector3(1.38f, 1.38f, 1.38f), new Vector2(0.04f, 0.04f) }, new GArray { "wall_broken.gltf.glb", (mx - 52.5f), 314.0f, ((PI * 0.5f) - 0.18f), new Vector3(1.36f, 1.22f, 1.36f), new Vector2(-0.05f, 0.03f) }, new GArray { "wall_corner.gltf.glb", (mx - 48.0f), 294.5f, 0.32f, new Vector3(1.36f, 1.28f, 1.36f), Vector2.Zero }, new GArray { "wall_archedwindow_gated.gltf.glb", (mx + 44.5f), 351.0f, -0.42f, new Vector3(1.38f, 1.42f, 1.38f), new Vector2(-0.05f, 0.06f) }, new GArray { "wall_broken.gltf.glb", (mx + 49.5f), 345.5f, -1.05f, new Vector3(1.36f, 1.24f, 1.36f), new Vector2(0.04f, -0.04f) }, new GArray { "wall_cracked.gltf.glb", (mx + 40.5f), 357.5f, 0.28f, new Vector3(1.36f, 1.28f, 1.36f), Vector2.Zero }, new GArray { "wall_arched.gltf.glb", (mx + 50.5f), 305.0f, ((-PI * 0.5f) - 0.12f), new Vector3(1.38f, 1.38f, 1.38f), new Vector2(-0.04f, -0.04f) }, new GArray { "wall_broken.gltf.glb", (mx + 51.5f), 315.5f, ((-PI * 0.5f) + 0.22f), new Vector3(1.36f, 1.20f, 1.36f), new Vector2(0.05f, -0.03f) }, new GArray { "wall_corner.gltf.glb", (mx + 47.5f), 294.0f, -0.38f, new Vector3(1.38f, 1.30f, 1.38f), Vector2.Zero } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray sw_r = VArr(_it60);
             float srx = VFloat(sw_r[1]);
             float srz = VFloat(sw_r[2]);
@@ -2724,6 +2819,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it61 in new GArray { new GArray { (mx - 42.5f), 349.5f, 1.95f, new Vector2(0.06f, -0.09f) }, new GArray { (mx - 47.0f), 309.0f, 1.90f, new Vector2(-0.05f, 0.08f) }, new GArray { (mx + 43.0f), 347.5f, 1.95f, new Vector2(-0.07f, 0.10f) }, new GArray { (mx + 46.5f), 310.0f, 1.85f, new Vector2(0.04f, -0.07f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray sw_p = VArr(_it61);
             float spx = VFloat(sw_p[0]);
             float spz = VFloat(sw_p[1]);
@@ -2732,6 +2828,7 @@ public partial class TerritoryBuilder : Node3D
         }
         foreach (Variant _it62 in new GArray { new GArray { "Prop_Vine2.gltf", (mx - 44.5f), 353.0f, 0.35f }, new GArray { "Prop_Vine1.gltf", (mx - 51.0f), 304.0f, (PI * 0.5f) }, new GArray { "Prop_Vine4.gltf", (mx + 44.5f), 351.0f, -0.42f }, new GArray { "Prop_Vine2.gltf", (mx + 50.5f), 305.0f, (-PI * 0.5f) } })
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             GArray sv_w = VArr(_it62);
             float vx = VFloat(sv_w[1]);
             float vz = VFloat(sv_w[2]);
@@ -2741,6 +2838,7 @@ public partial class TerritoryBuilder : Node3D
         List<GArray> bog_trees = new List<GArray> { new GArray { "res://assets/nature_extra/DeadTree_1.gltf", (mx - 44.0f), 333.0f, 2.35f }, new GArray { "res://assets/nature_extra/DeadTree_1.gltf", (mx + 39.0f), 332.0f, 2.45f }, new GArray { "res://assets/nature_extra/DeadTree_1.gltf", (mx - 54.0f), 336.0f, 2.50f }, new GArray { "res://assets/nature_extra/DeadTree_1.gltf", (mx + 54.0f), 334.0f, 2.40f }, new GArray { "res://assets/nature_extra/DeadTree_1.gltf", (mx - 32.0f), 368.0f, 2.25f }, new GArray { "res://assets/nature_extra/DeadTree_1.gltf", (mx + 33.0f), 366.0f, 2.30f }, new GArray { "res://assets/nature_extra/DeadTree_1.gltf", (mx - 57.0f), 290.0f, 2.40f }, new GArray { "res://assets/nature_extra/DeadTree_1.gltf", (mx + 57.0f), 289.0f, 2.40f }, new GArray { "res://assets/nature_extra/DeadTree_1.gltf", (mx - 16.0f), 368.0f, 2.10f }, new GArray { "res://assets/nature_extra/DeadTree_1.gltf", (mx + 17.0f), 366.0f, 2.15f }, new GArray { "res://assets/nature/CommonTree_1.gltf", (mx - 49.0f), 366.0f, 1.35f }, new GArray { "res://assets/nature/CommonTree_2.gltf", (mx + 51.0f), 364.0f, 1.40f }, new GArray { "res://assets/nature/CommonTree_1.gltf", (mx - 58.0f), 316.0f, 1.45f }, new GArray { "res://assets/nature/CommonTree_2.gltf", (mx + 59.0f), 318.0f, 1.40f }, new GArray { "res://assets/nature/CommonTree_1.gltf", (mx - 24.0f), 376.0f, 1.28f }, new GArray { "res://assets/nature/CommonTree_2.gltf", (mx + 25.0f), 374.0f, 1.32f } };
         foreach (GArray bt in bog_trees)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float btx = VFloat(bt[1]);
             float btz = VFloat(bt[2]);
             float bty = VFloat(sample_rw_h.Call(btx, btz));
@@ -2761,6 +2859,7 @@ public partial class TerritoryBuilder : Node3D
         List<Transform3D> bog_mush_xfs = new List<Transform3D>();
         for (int li = 0; li < 380; li++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float lx = (mx + sw_rng.RandfRange(-68.0f, 68.0f));
             float lz = sw_rng.RandfRange(287.0f, 396.0f);
             if ((absf((lx - mx)) < 9.5f))

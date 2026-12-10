@@ -1157,7 +1157,7 @@ public partial class TerrainScene : Node3D
         {
             if (boot != null) await boot.PaintPhase("Shaping the land and collisions…");
             terrain_node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-            _build_terrain_mesh(terrain_node);
+            await BuildTerrainMesh(terrain_node, boot);
             if (!(Engine.IsEditorHint()))
             {
                 _build_terrain_occluder();
@@ -1188,8 +1188,9 @@ public partial class TerrainScene : Node3D
             return;
         }
         if (boot != null) await boot.PaintPhase("Building biomes and water…");
-        _build_cozy_biomes();
+        await BuildCozyBiomes(boot);
         VillageBuilder.ensure_dock_layout(this);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         if ((water_node != null))
         {
             _build_water_mesh(water_node);
@@ -1216,6 +1217,7 @@ public partial class TerrainScene : Node3D
         if ((rocks_node != null))
         {
             _build_rocks(rocks_node);
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         }
         if ((veg_node != null))
         {
@@ -1478,7 +1480,9 @@ public partial class TerrainScene : Node3D
         return n;
     }
 
-    public void _build_cozy_biomes()
+    public void _build_cozy_biomes() => BuildCozyBiomes(null).GetAwaiter().GetResult();
+
+    private async Task BuildCozyBiomes(DesktopWorldBoot boot)
     {
         if (Engine.IsEditorHint())
         {
@@ -1491,7 +1495,7 @@ public partial class TerrainScene : Node3D
             cozy_b.Name = "CozyBiomes";
             AddChild(cozy_b);
         }
-        cozy_b.build_all(this);
+        await cozy_b.BuildAllPhased(this, boot);
     }
 
     public void _build_landmarks()
@@ -2108,7 +2112,10 @@ public partial class TerrainScene : Node3D
         return vy;
     }
 
-    public void _build_terrain_mesh(MeshInstance3D terrain_node)
+    public void _build_terrain_mesh(MeshInstance3D terrain_node) =>
+        BuildTerrainMesh(terrain_node, null).GetAwaiter().GetResult();
+
+    private async Task BuildTerrainMesh(MeshInstance3D terrain_node, DesktopWorldBoot boot)
     {
         int n = _get_active_subdivisions();
         float half = (terrain_size * 0.5f);
@@ -2144,6 +2151,7 @@ public partial class TerrainScene : Node3D
                         GeometryInstance3D.GIModeEnum gi_m = terrain_node.GIMode;
                         for (int si = 0; si < cached_pack.GetSurfaceCount(); si++)
                         {
+                            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                             ArrayMesh cm = new ArrayMesh();
                             cm.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, cached_pack.SurfaceGetArrays(si));
                             Vector2I coord = VVec2I(c_coords[si]);
@@ -2213,10 +2221,12 @@ public partial class TerrainScene : Node3D
         int idx = 0;
         for (int iz = 0; iz < row_count; iz++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float v_coord = ((float)(iz) * inv_n);
             float z = grid_coords[iz];
             for (int ix = 0; ix < row_count; ix++)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 float u_coord = ((float)(ix) * inv_n);
                 float x = grid_coords[ix];
                 float h_val = sample_height(x, z);
@@ -2230,11 +2240,13 @@ public partial class TerrainScene : Node3D
         _cached_grid_heights_n = n;
         for (int iz = 0; iz < row_count; iz++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             int r_cur = (iz * row_count);
             int r_prev = (maxi((iz - 1), 0) * row_count);
             int r_next = (mini((iz + 1), n) * row_count);
             for (int ix = 0; ix < row_count; ix++)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 int ix_prev = maxi((ix - 1), 0);
                 int ix_next = mini((ix + 1), n);
                 Vector3 dx = (verts[(r_cur + ix_next)] - verts[(r_cur + ix_prev)]);
@@ -2268,6 +2280,7 @@ public partial class TerrainScene : Node3D
         List<Aabb> cache_aabbs = new List<Aabb>();
         for (int cz = 0; cz < grid_chunks; cz++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             int iz0 = (cz * cell_step);
             if ((iz0 >= n))
             {
@@ -2276,6 +2289,7 @@ public partial class TerrainScene : Node3D
             int iz1 = mini((iz0 + cell_step), n);
             for (int cx = 0; cx < grid_chunks; cx++)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 int ix0 = (cx * cell_step);
                 if ((ix0 >= n))
                 {

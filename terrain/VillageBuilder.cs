@@ -424,7 +424,11 @@ public partial class VillageBuilder : RefCounted
                     PackedScene ps = new PackedScene();
                     if ((ps.Pack(root) == Error.Ok))
                     {
-                        ResourceSaver.Save(ps, VILLAGE_CACHE_PATH, ResourceSaver.SaverFlags.Compress);
+                        // This is a disposable local cache, not a shipped asset. Avoid
+                        // compressing the whole scene on the startup/render thread.
+                        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
+                        ResourceSaver.Save(ps, VILLAGE_CACHE_PATH, boot == null
+                            ? ResourceSaver.SaverFlags.Compress : (ResourceSaver.SaverFlags)0);
                     }
                 }
             }
