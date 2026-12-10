@@ -15,12 +15,17 @@ varying float v_webwood_w;
 
 void vertex() {
 	vec3 world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	float w = wind_amp * (0.65 + u_wind_strength * 2.2);
-	float h_mask = clamp((VERTEX.y - 1.2) * 0.28, 0.0, 1.0);
-	float phase = TIME * (1.8 + u_wind_strength * 2.6) + world_pos.x * 0.37 + world_pos.z * 0.29;
-	float gust = sin(phase) * 0.65 + sin(phase * 2.13 + world_pos.y) * 0.35;
-	VERTEX.x += gust * w * h_mask;
-	VERTEX.z += cos(phase * 0.87) * w * 0.65 * h_mask;
+    // Shared wind-front direction with grass; keep trunks and branch bases fixed.
+    const vec2 wind_dir = vec2(0.85, 0.5268);
+    float wind = clamp(u_wind_strength, 0.0, 1.0);
+    float h_mask = clamp((VERTEX.y - 1.2) * 0.28, 0.0, 1.0);
+    float phase = TIME * 1.24 - dot(MODEL_MATRIX[3].xz, wind_dir) * 0.33;
+    float gust = 0.48 + 0.52 * smoothstep(-0.28, 0.88, sin(phase));
+    float ripple = sin(TIME * 2.79 + dot(world_pos.xz, wind_dir) * 0.42 + world_pos.y * 0.24);
+    float sway = wind_amp * h_mask * ((0.41 + 2.06 * wind) * gust + ripple * (0.22 + 0.25 * wind));
+    float local_scale = inversesqrt(max(dot(MODEL_MATRIX[0].xz, MODEL_MATRIX[0].xz), 0.0001));
+    vec2 local_wind = vec2(dot(wind_dir, MODEL_MATRIX[0].xz), dot(wind_dir, MODEL_MATRIX[2].xz)) * local_scale;
+    VERTEX.xz += local_wind * sway;
 	v_sky_up_view = VIEW_MATRIX[1].xyz;
 	v_webwood_w = 1.0 - smoothstep(95.0, 180.0, length(world_pos.xz - u_webwood_center));
 }

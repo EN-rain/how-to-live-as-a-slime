@@ -50,8 +50,11 @@ void vertex() {
 	// Gentle distant wind sway anchored at the roots (UV.y = 1 at bottom, 0 at top)
 	float h_mask = clamp(1.0 - UV.y, 0.0, 1.0);
 	h_mask *= h_mask;
-	float phase = TIME * (1.5 + u_wind_strength * 2.2) + tree_origin.x * 0.23 + tree_origin.z * 0.19;
-	float sway = sin(phase) * wind_amp * (0.65 + u_wind_strength * 2.0) * h_mask * sy;
+    const vec2 wind_dir = vec2(0.85, 0.5268);
+    float wind = clamp(u_wind_strength, 0.0, 1.0);
+    float phase = TIME * 1.24 - dot(tree_origin.xz, wind_dir) * 0.33;
+    float gust = 0.48 + 0.52 * smoothstep(-0.28, 0.88, sin(phase));
+    float sway = wind_amp * (0.39 + 1.97 * wind) * h_mask * sy * gust * dot(wind_dir, right_w.xz);
 
 	vec3 world_pos = tree_origin + right_w * (quad_x * sx + sway) + up_w * (quad_y * sy);
 	VERTEX = (VIEW_MATRIX * vec4(world_pos, 1.0)).xyz;

@@ -71,10 +71,16 @@ void vertex() {
 	VERTEX.y *= mix(0.86, 1.16, gm.g) * mix(1.0, 0.58, webwood_w);
 
 	// Lightweight single-wave wind sway beyond 32m (zero slime push / zero matrix inverse)
-	float wind_boost = 1.0 + u_wind_strength * 2.1;
-	float breeze = sin(TIME * (2.2 + u_wind_strength * 1.4) + xz.x * 0.18 + xz.y * 0.14) * 0.08 * wind_boost * (h * h);
-	VERTEX.x += breeze;
-	VERTEX.z += breeze * 0.65;
+    // A traveling wind front in world space. The local basis keeps individually
+    // rotated blades aligned to the same breeze; roots stay pinned at h = 0.
+    const vec2 wind_dir = vec2(0.85, 0.5268);
+    float wind = clamp(u_wind_strength, 0.0, 1.0);
+    float phase = TIME * 1.24 - dot(xz, wind_dir) * 0.33;
+    float swell = 0.48 + 0.52 * smoothstep(-0.28, 0.88, sin(phase));
+    float sway = h * h * (0.036 + 0.125 * wind) * swell;
+    float local_scale = inversesqrt(max(dot(MODEL_MATRIX[0].xz, MODEL_MATRIX[0].xz), 0.0001));
+    vec2 local_wind = vec2(dot(wind_dir, MODEL_MATRIX[0].xz), dot(wind_dir, MODEL_MATRIX[2].xz)) * local_scale;
+    VERTEX.xz += local_wind * sway;
 
 	NORMAL = vec3(0.0, 1.0, 0.0);
 }
