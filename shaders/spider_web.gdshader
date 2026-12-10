@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode blend_mix, cull_disabled, depth_draw_never, diffuse_lambert_wrap, specular_schlick_ggx;
+render_mode blend_mix, cull_disabled, depth_draw_never, diffuse_lambert, specular_disabled;
 
 uniform vec4 silk_color : source_color = vec4(0.86, 0.91, 0.95, 0.88);
 uniform float radial_spokes : hint_range(6.0, 24.0, 1.0) = 13.0;
@@ -37,12 +37,15 @@ float fbm_silk(vec2 p) {
 }
 
 float line_mask(float wave, float half_w) {
-	float fw = max(fwidth(wave) * 0.75, 0.004);
-	return 1.0 - smoothstep(half_w, half_w + fw * 1.5 + 0.010, wave);
+	// Conserve coverage when the thread becomes smaller than a pixel.
+	// Growing the bright portion by fwidth made distant layers turn opaque.
+	float fw = clamp(fwidth(wave) * 0.5, 0.003, 0.6);
+	float edge = smoothstep(max(0.0, half_w-fw), half_w+fw, wave);
+	return (1.0-edge) * min(1.0, half_w*1.4/fw);
 }
 
 vec2 eval_fiber_web(vec2 uv, float n_macro, float n_fine, float sc, float seed, float clump) {
-	vec2 w_uv = uv + vec2(n_macro - 0.5, n_fine - 0.5) * 0.24;
+	vec2 w_uv = uv + vec2(n_macro - 0.5, n_fine - 0.5) * 0.072;
 	float f1 = abs(fract((w_uv.x * 0.88 + w_uv.y * 0.47) * 12.0 * sc + n_fine * 0.60) - 0.5) * 2.0;
 	float f2 = abs(fract((w_uv.x * -0.62 + w_uv.y * 0.78) * 14.5 * sc - n_macro * 0.55) - 0.5) * 2.0;
 	float f3 = abs(fract((w_uv.x * 0.28 - w_uv.y * 0.96) * 17.5 * sc + n_fine * 0.48) - 0.5) * 2.0;
@@ -115,7 +118,7 @@ void fragment() {
 		n_fine = fbm_silk(uv * 9.5 * v_mode_var - seed_v * 1.4);
 	}
 	float clump = smoothstep(0.24, 0.78, n_macro * 0.62 + n_fine * 0.38);
-	float sc = clamp(v_mode_var, 0.75, 2.2);
+	float sc = clamp(v_mode_var, 0.75, 1.35) * 0.72;
 
 	if (eff_mode < 1.5) {
 		// MODE 0 & 1: Lacy gossamer funnel/ground web with crisp silk threads & light anchor wisps
@@ -173,25 +176,19 @@ void fragment() {
 		veil = skin * (0.04 + 0.07 * clump) * fenestration;
 	}
 
-	float alpha = clamp(strand * 0.92 + veil * 0.55, 0.0, 0.88) * silk_color.a;
-	if (alpha < 0.055) {
-		discard;
-	}
-
-	float rim = pow(1.0 - clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), 1.5);
-	float glint = smoothstep(0.52, 0.92, strand) * (0.35 + 0.45 * rim);
-
-	ALBEDO = mix(vec3(0.86, 0.91, 0.96), silk_color.rgb, 0.65) * mix(0.95, 1.08, clump);
-	ROUGHNESS = 0.28;
-	METALLIC = 0.0;
-	SPECULAR = 0.45;
-	EMISSION = silk_color.rgb * (0.32 + 0.24 * strand + 0.14 * rim + glint * 0.16);
-	ALPHA = alpha;
-}
-
-void light() {
-	float ndl = abs(dot(NORMAL, LIGHT));
-	float wrap_lit = 0.44 + 0.56 * ndl;
-	float back_trans = pow(clamp(dot(-LIGHT, VIEW) * 0.5 + 0.5, 0.0, 1.0), 2.0) * 0.45;
-	DIFFUSE_LIGHT += ALBEDO * LIGHT_COLOR * (wrap_lit + back_trans) * mix(0.45, 1.0, ATTENUATION);
+	// The webbed floor is a movement hazard and needs to remain visible.
+	// Hanging sheets are secondary behind the silhouette of the spun ribs.
+	float depth = -VERTEX.z;
+	float ground_net = 1.0-step(1.5, eff_mode);
+	float veil_gain = mix(0.23, 0.14, step(3.5, eff_mode));
+	float near_fade = mix(smoothstep(0.9, 4.9, depth), 1.0, ground_net);
+	float far_fade = 1.0 - smoothstep(14.0, 48.0, depth);
+	float weight = mix(veil_gain, 0.64, ground_net);
+	float opacity = (strand + veil*0.22) * silk_color.a * weight * near_fade * far_fade;
+	if (opacity < 0.009) discard;
+	float sheen = 1.0-clamp(abs(dot(NORMAL, VIEW)),0.0,1.0);
+	ALBEDO = silk_color.rgb * vec3(.63,.82,.85) * mix(0.75,1.0,clump);
+	ROUGHNESS = 0.8;
+	EMISSION = vec3(.024,.046,.054) * sheen * strand;
+	ALPHA = opacity;
 }

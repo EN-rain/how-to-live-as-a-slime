@@ -60,6 +60,8 @@ uniform vec3 uMoveDir = vec3(0.0, 0.0, 1.0);
 uniform float uMoveAmt = 0.0;
 uniform float uCrawl = 0.0;
 uniform vec3 uLean = vec3(0.0);
+// Mesh-local inward contact direction (xy encodes xz), then pulse strength.
+uniform vec3 uSideDent = vec3(0.0);
 uniform vec3 uEatPos[6];
 uniform vec3 uEatParam[6];
 uniform vec3 uBoxHalf[6];
@@ -527,6 +529,13 @@ vec3 deformSlime(vec3 pos, vec3 norm, float t, float breathe, float imp1Osc, flo
 		}
 	}
 
+	// Briefly tuck the struck cheek inward. The far side and grounded foot
+	// stay put; only the motor and shape model decide where the body can go.
+	if (uSideDent.z > 0.001) {
+		float cheek = max(-dot(norm.xz, uSideDent.xy), 0.0);
+		p.xz += uSideDent.xy * (uRefRadius * 0.12 * uSideDent.z * cheek * cheek
+			* smoothstep(0.06, 0.34, height01) * (1.0 - uLiquid));
+	}
 	// Final authoritative obstacle conforming across up to 8 nearby objects.
 	for (int i = 0; i < solidCount; i++) {
 		float solidAmt = uSolidParam[i].y;
@@ -770,7 +779,9 @@ void fragment() {
 	float targetElev = mix(uEyeElevation, 0.48, uLiquid);
 	vec2 eyeSz = mix(uEyeSize, vec2(uEyeSize.x * 1.3, uEyeSize.y * 0.9), uLiquid);
 	vec2 eq = vec2((abs(eyeYaw) - uEyeSeparation) / eyeSz.x, (eyeElev - targetElev) / (eyeSz.y * uBlink));
-	float eyeMask = 1.0 - smoothstep(0.82, 1.0, length(eq));
+	float eyeDist = length(eq);
+	float eyeAA = clamp(0.5 * fwidth(eyeDist), 0.09, 0.38);
+	float eyeMask = 1.0 - smoothstep(0.91 - eyeAA, 0.91 + eyeAA, eyeDist);
 	color = mix(color, vEyeColor, eyeMask * 0.97);
 
 	// Water-slime surface interaction: refractive submerged caustics, thin glinting meniscus lip & glossy wet sheen

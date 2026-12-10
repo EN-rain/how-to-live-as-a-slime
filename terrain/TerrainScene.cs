@@ -37,6 +37,9 @@ public partial class TerrainScene : Node3D
     [Export]
     public RegionalScatterProfile regional_scatter { get => __backing_regional_scatter ??= GD.Load<RegionalScatterProfile>("res://terrain/resources/default_regional_scatter.tres"); set => __backing_regional_scatter = value; }
     public GDict _webwood_layout = new GDict();
+    // The grass worker needs the same endpoint as the trail mask, without a
+    // scene-tree or Variant dictionary lookup on every candidate.
+    private Vector2 _scatterWebwoodCenter = WorldLandmarks.SPIDER_FOREST_CENTER;
     private float __prop_terrain_size = 7200.0f;
     [ExportGroup("Continent & Terrain")]
     [Export]
@@ -259,7 +262,9 @@ public partial class TerrainScene : Node3D
             _rebuild_if_ready();
         }
     }
-    private float __prop_grass_visibility_margin = 40.0f;
+    // Fade disabled means this is hysteresis, not extra draw distance. A 40 m
+    // margin kept unopened 32 m patches hidden until the camera was inside.
+    private float __prop_grass_visibility_margin = 3.0f;
     [Export]
     public float grass_visibility_margin
     {
@@ -970,7 +975,7 @@ public partial class TerrainScene : Node3D
                 GDict preset = SlimeSettings.QUALITY_PRESETS[q_idx];
                 float g_mult = VFloat(settings.get_value("graphics", "grass_density", preset["grass_mult"]));
                 grass_count = clampi((int)(round(((float)(authored_base) * g_mult))), 0, 250000);
-                _active_grass_vis_end = clampf(((float)(DFloat(preset, "vis_grass", 160.0f)) * 0.56f), 28.0f, 95.0f);
+                _active_grass_vis_end = SlimeSettings.GrassVisibilityDistance(preset);
             }
             if ((GetParent() != null))
             {
@@ -1065,14 +1070,9 @@ public partial class TerrainScene : Node3D
         mat.SetShaderParameter("u_webwood_trail_start", DVec2(layout, "trail_start", WorldLandmarks.SPIDER_TRAIL_START));
         mat.SetShaderParameter("u_webwood_trail_bend", DVec2(layout, "trail_bend", WorldLandmarks.SPIDER_TRAIL_BEND));
     }
-    public bool _android_build_in_progress = false;
-    public int _android_build_gen = 0;
-    public float AndroidBuildProgress = 0.0f;
-    public string AndroidBuildStatus = "Building terrain...";
     private float _regionCullAccum = 0.0f;
     private readonly Dictionary<ulong, Vector2> _regionCenterCache = new();
     private readonly Dictionary<ulong, List<GpuParticles3D>> _regionParticlesCache = new();
-    private bool _androidPerfApplied = false;
 
     public void rebuild()
     {
@@ -1101,10 +1101,9 @@ public partial class TerrainScene : Node3D
     private async Task RebuildTerrain(DesktopWorldBoot boot)
     {
         if (boot != null) await boot.PaintPhase("Preparing terrain…");
-        _android_build_gen += 1;
-        _android_build_in_progress = false;
         _setup_noise();
         _webwood_layout = get_webwood_layout();
+        _scatterWebwoodCenter = get_webwood_center();
         MeshInstance3D terrain_node = (GetNodeOrNull("Terrain") as MeshInstance3D);
         MultiMeshInstance3D grass_node = (GetNodeOrNull("Grass") as MultiMeshInstance3D);
         MultiMeshInstance3D wispy_node = (GetNodeOrNull("GrassWispy") as MultiMeshInstance3D);
@@ -1121,6 +1120,9 @@ public partial class TerrainScene : Node3D
                 {
                     tmat.SetShaderParameter("detail_rock_tex", rtex);
                 }
+                tmat.SetShaderParameter("ground_grain", GD.Load<Texture2D>("res://terrain/textures/dirt_albedo.jpg"));
+                tmat.SetShaderParameter("sluice_origin", WorldLandmarks.RAT_WARREN_MOUTH);
+                tmat.SetShaderParameter("sluice_sediment", GD.Load<Texture2D>("res://assets/nature/PathRocks_Diffuse.png"));
                 _sync_trail_map_to_material(tmat);
             }
         }
@@ -1157,7 +1159,7 @@ public partial class TerrainScene : Node3D
         {
             if (boot != null) await boot.PaintPhase("Shaping the land and collisions…");
             terrain_node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-            _build_terrain_mesh(terrain_node);
+            await BuildTerrainMesh(terrain_node, boot);
             if (!(Engine.IsEditorHint()))
             {
                 _build_terrain_occluder();
@@ -1172,24 +1174,13 @@ public partial class TerrainScene : Node3D
             if ((settings_r != null))
             {
                 int q_idx_r = clampi(VInt(settings_r.get_value("graphics", "quality_preset", 0)), 0, (SlimeSettings.QUALITY_PRESETS.Count - 1));
-                float raw_vis_grass_r = (((OS.GetName() == "Android") && (q_idx_r == 0)) ? 42.0f : (float)(DFloat(SlimeSettings.QUALITY_PRESETS[q_idx_r], "vis_grass", 160.0f)));
-                _active_grass_vis_end = clampf((raw_vis_grass_r * 0.56f), 22.0f, 95.0f);
+                _active_grass_vis_end = SlimeSettings.GrassVisibilityDistance(SlimeSettings.QUALITY_PRESETS[q_idx_r]);
             }
         }
-        if ((!(Engine.IsEditorHint()) && (OS.GetName() == "Android")))
-        {
-            _build_cave();
-            _regionCenterCache.Clear();
-            _regionParticlesCache.Clear();
-            AndroidBuildProgress = 0.25f;
-            AndroidBuildStatus = "Building biomes & ocean...";
-            _android_build_in_progress = true;
-            _finish_android_rebuild(_android_build_gen, water_node, grass_node, wispy_node, trees_node, rocks_node, veg_node);
-            return;
-        }
         if (boot != null) await boot.PaintPhase("Building biomes and water…");
-        _build_cozy_biomes();
+        await BuildCozyBiomes(boot);
         VillageBuilder.ensure_dock_layout(this);
+        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         if ((water_node != null))
         {
             _build_water_mesh(water_node);
@@ -1216,6 +1207,7 @@ public partial class TerrainScene : Node3D
         if ((rocks_node != null))
         {
             _build_rocks(rocks_node);
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
         }
         if ((veg_node != null))
         {
@@ -1233,218 +1225,6 @@ public partial class TerrainScene : Node3D
         _regionCenterCache.Clear();
         _regionParticlesCache.Clear();
         _update_region_distance_culling(true);
-    }
-
-    public async void _finish_android_rebuild(int build_gen, MeshInstance3D water_node, MultiMeshInstance3D grass_node, MultiMeshInstance3D wispy_node, Node3D trees_node, Node3D rocks_node, Node3D veg_node)
-    {
-        AndroidBuildProgress = 0.34f;
-        AndroidBuildStatus = "Building biomes & ocean...";
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
-        {
-            return;
-        }
-        _build_cozy_biomes();
-        VillageBuilder.ensure_dock_layout(this);
-        if (is_instance_valid(water_node))
-        {
-            _build_water_mesh(water_node);
-        }
-        AndroidBuildProgress = 0.46f;
-        AndroidBuildStatus = "Growing grass...";
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
-        {
-            return;
-        }
-        if (is_instance_valid(grass_node))
-        {
-            grass_node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-            _build_grass_multimesh(grass_node);
-        }
-        AndroidBuildProgress = 0.56f;
-        AndroidBuildStatus = "Growing meadow grass...";
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
-        {
-            return;
-        }
-        if (is_instance_valid(wispy_node))
-        {
-            wispy_node.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-            _build_grass_wispy_multimesh(wispy_node);
-        }
-        AndroidBuildProgress = 0.66f;
-        AndroidBuildStatus = "Planting forests...";
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
-        {
-            return;
-        }
-        if (is_instance_valid(trees_node))
-        {
-            _build_trees(trees_node);
-        }
-        AndroidBuildProgress = 0.74f;
-        AndroidBuildStatus = "Placing rocks...";
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
-        {
-            return;
-        }
-        if (is_instance_valid(rocks_node))
-        {
-            _build_rocks(rocks_node);
-        }
-        AndroidBuildProgress = 0.80f;
-        AndroidBuildStatus = "Placing flora...";
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
-        {
-            return;
-        }
-        if (is_instance_valid(veg_node))
-        {
-            _build_vegetation(veg_node);
-        }
-        AndroidBuildProgress = 0.86f;
-        AndroidBuildStatus = "Building atmosphere...";
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
-        {
-            return;
-        }
-        _build_mountain_fog();
-        AndroidBuildProgress = 0.90f;
-        AndroidBuildStatus = "Building village...";
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
-        {
-            return;
-        }
-        _build_village();
-        AndroidBuildProgress = 0.95f;
-        AndroidBuildStatus = "Building landmarks...";
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
-        {
-            return;
-        }
-        _build_landmarks();
-        _regionCenterCache.Clear();
-        _regionParticlesCache.Clear();
-        _apply_android_performance_pass();
-        _update_region_distance_culling(true);
-        AndroidBuildProgress = 0.98f;
-        AndroidBuildStatus = "Warming up shaders...";
-        await _warmup_android_shaders();
-        if ((!(IsInsideTree()) || (build_gen != _android_build_gen)))
-        {
-            return;
-        }
-        AndroidBuildProgress = 1.0f;
-        AndroidBuildStatus = "Ready!";
-        _android_build_in_progress = false;
-    }
-
-    private async Task _warmup_android_shaders()
-    {
-        if (!IsInsideTree() || DisplayServer.GetName() == "headless")
-        {
-            return;
-        }
-        List<Material> mats = new List<Material>();
-        void collectMat(Material m)
-        {
-            if (m != null && !mats.Contains(m))
-            {
-                mats.Add(m);
-            }
-        }
-        MeshInstance3D terrainMi = GetNodeOrNull("Terrain") as MeshInstance3D;
-        if (terrainMi != null)
-        {
-            collectMat(terrainMi.MaterialOverride);
-            if (terrainMi.Mesh != null && terrainMi.Mesh.GetSurfaceCount() > 0)
-            {
-                collectMat(terrainMi.GetActiveMaterial(0));
-            }
-        }
-        MeshInstance3D waterMi = GetNodeOrNull("Water") as MeshInstance3D;
-        if (waterMi != null)
-        {
-            collectMat(waterMi.MaterialOverride);
-            if (waterMi.Mesh != null && waterMi.Mesh.GetSurfaceCount() > 0)
-            {
-                collectMat(waterMi.GetActiveMaterial(0));
-            }
-        }
-        Node playerSlime = GetTree().GetFirstNodeInGroup("player_slime");
-        if (playerSlime != null)
-        {
-            MeshInstance3D bodyMi = playerSlime.GetNodeOrNull("Body") as MeshInstance3D;
-            if (bodyMi != null)
-            {
-                collectMat(bodyMi.MaterialOverride);
-            }
-        }
-        string[] extraShaders = new string[]
-        {
-            "res://terrain/terrain.gdshader",
-            "res://terrain/water.gdshader",
-            "res://terrain/cave_water.gdshader",
-            "res://terrain/cave_rock.gdshader",
-            "res://shaders/slime.gdshader",
-            "res://shaders/actor_matte.gdshader",
-            "res://terrain/tree_impostor.gdshader"
-        };
-        foreach (string shPath in extraShaders)
-        {
-            if (ResourceLoader.Exists(shPath))
-            {
-                Shader sh = GD.Load<Shader>(shPath);
-                if (sh != null)
-                {
-                    mats.Add(new ShaderMaterial { Shader = sh });
-                }
-            }
-        }
-        if (mats.Count == 0)
-        {
-            return;
-        }
-        SubViewport vp = new SubViewport
-        {
-            Name = "_ShaderWarmupVP",
-            Size = new Vector2I(32, 32),
-            OwnWorld3D = true,
-            RenderTargetUpdateMode = SubViewport.UpdateMode.Once
-        };
-        Camera3D cam = new Camera3D { Position = new Vector3(0.0f, 0.0f, 2.5f) };
-        DirectionalLight3D light = new DirectionalLight3D { RotationDegrees = new Vector3(-45.0f, 30.0f, 0.0f) };
-        vp.AddChild(cam);
-        vp.AddChild(light);
-        QuadMesh quad = new QuadMesh { Size = new Vector2(0.4f, 0.4f) };
-        for (int i = 0; i < mats.Count; i++)
-        {
-            MeshInstance3D card = new MeshInstance3D
-            {
-                Mesh = quad,
-                MaterialOverride = mats[i],
-                Position = new Vector3(((i % 4) - 1.5f) * 0.25f, ((i / 4) - 1.0f) * 0.25f, 0.0f)
-            };
-            vp.AddChild(card);
-        }
-        AddChild(vp);
-        await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        if (IsInstanceValid(vp) && IsInsideTree())
-        {
-            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        }
-        if (IsInstanceValid(vp))
-        {
-            vp.QueueFree();
-        }
     }
 
     public void _build_village()
@@ -1478,7 +1258,9 @@ public partial class TerrainScene : Node3D
         return n;
     }
 
-    public void _build_cozy_biomes()
+    public void _build_cozy_biomes() => BuildCozyBiomes(null).GetAwaiter().GetResult();
+
+    private async Task BuildCozyBiomes(DesktopWorldBoot boot)
     {
         if (Engine.IsEditorHint())
         {
@@ -1491,7 +1273,7 @@ public partial class TerrainScene : Node3D
             cozy_b.Name = "CozyBiomes";
             AddChild(cozy_b);
         }
-        cozy_b.build_all(this);
+        await cozy_b.BuildAllPhased(this, boot);
     }
 
     public void _build_landmarks()
@@ -1758,7 +1540,7 @@ public partial class TerrainScene : Node3D
                 base_h = lerpf(base_h, terrace_h, (v_flat * 0.92f));
             }
         }
-        return base_h;
+        return LandmarkWater.TideHeight(x, z, sea_level, base_h);
     }
 
     public float sample_coast_distance(float x, float z)
@@ -1796,10 +1578,6 @@ public partial class TerrainScene : Node3D
         if (Engine.IsEditorHint())
         {
             return editor_subdivisions;
-        }
-        if ((OS.GetName() == "Android"))
-        {
-            return mini(terrain_subdivisions, 128);
         }
         return terrain_subdivisions;
     }
@@ -1859,11 +1637,27 @@ public partial class TerrainScene : Node3D
         {
             return 1;
         }
-        if ((OS.GetName() == "Android"))
-        {
-            return 4;
-        }
         return 8;
+    }
+
+    // Only refine cells intersecting small authored basins. Use this same
+    // factor for draw, collider and floor queries; otherwise the apparent pool
+    // can miss the collider by several metres on the outer continental grid.
+    private int WaterCellSubdiv(int ix, int iz, int n)
+    {
+        int regular = _get_cave_cell_subdiv(n);
+        if (regular <= 1 || ix < 0 || iz < 0 || ix >= n || iz >= n) return regular;
+        float x0 = _cached_grid_coords[ix], x1 = _cached_grid_coords[ix + 1];
+        float z0 = _cached_grid_coords[iz], z1 = _cached_grid_coords[iz + 1];
+        bool Near(Vector2 p, float radius) => x0 < p.X + radius && x1 > p.X - radius
+            && z0 < p.Y + radius && z1 > p.Y - radius;
+        if (Near(WorldLandmarks.ALPINE_HOTSPRING_CENTER, 15f)
+            || Near(WorldLandmarks.MESA_OASIS_CENTER, 14f)
+            || Near(WorldLandmarks.RAT_WARREN_MOUTH + new Vector2(-7.9f, 7.2f), 6f))
+            return regular * 4;
+        if (Near(WorldLandmarks.shipwreck_cove_xz + new Vector2(9, -1), 9f))
+            return regular * 4;
+        return regular;
     }
 
     public bool _is_cave_subdiv_cell(int ix, int iz, int n)
@@ -1917,6 +1711,26 @@ public partial class TerrainScene : Node3D
         }
         float vx = lerpf(x0, x1, tx);
         float vz = lerpf(z0, z1, tz);
+        // Restrict any fine edge bordering a regular cell to that cell's
+        // straight segments, with exactly the same corner samples.
+        int coarse = _get_cave_cell_subdiv(n);
+        if (sub > coarse)
+        {
+            if ((sx == 0 || sx == sub) && WaterCellSubdiv(ix + (sx == 0 ? -1 : 1), iz, n) == coarse)
+            {
+                float u = tz * coarse;
+                int i = (int)u;
+                if (u > i) return lerpf(sample_height(vx, lerpf(z0, z1, (float)i / coarse)),
+                    sample_height(vx, lerpf(z0, z1, (float)(i + 1) / coarse)), u - i);
+            }
+            if ((sz == 0 || sz == sub) && WaterCellSubdiv(ix, iz + (sz == 0 ? -1 : 1), n) == coarse)
+            {
+                float u = tx * coarse;
+                int i = (int)u;
+                if (u > i) return lerpf(sample_height(lerpf(x0, x1, (float)i / coarse), vz),
+                    sample_height(lerpf(x0, x1, (float)(i + 1) / coarse), vz), u - i);
+            }
+        }
         return sample_height(vx, vz);
     }
 
@@ -1974,7 +1788,7 @@ public partial class TerrainScene : Node3D
         float v = default;
         if (_is_cave_subdiv_cell(ix, iz, n))
         {
-            int sub = _get_cave_cell_subdiv(n);
+            int sub = WaterCellSubdiv(ix, iz, n);
             float u_cell = clampf((((x - x0)) / maxf((x1 - x0), 1e-6f)), 0.0f, 1.0f);
             float v_cell = clampf((((z - z0)) / maxf((z1 - z0), 1e-6f)), 0.0f, 1.0f);
             int sx = clampi((int)(floor((u_cell * (float)(sub)))), 0, (sub - 1));
@@ -2089,7 +1903,7 @@ public partial class TerrainScene : Node3D
     public string _build_terrain_mesh_cache_sig(int n)
     {
         string lm_md5 = FileAccess.GetMd5("res://scripts/WorldLandmarks.cs").Left(8);
-        return FormatArgs("tm_v13|%s|%d|%.1f|%d|%.1f|%.1f|%.1f|%.1f|%.2f|%.2f|%.2f|%d|%s|%s|%s|%s", lm_md5, terrain_seed, terrain_size, n, continent_radius, flat_center_radius, valley_floor_height, seabed_depth, mountain_height_multiplier, hills_height_multiplier, mesa_height_multiplier, collision_stride, str(enable_cave), str(DVec2(_webwood_layout, "center", WorldLandmarks.SPIDER_FOREST_CENTER)), str(WorldLandmarks.RAT_WARREN_MOUTH), str(WorldLandmarks.SKEL_CAVE_MOUTH));
+        return FormatArgs("tm_v14_water|%s|%d|%.1f|%d|%.1f|%.1f|%.1f|%.1f|%.2f|%.2f|%.2f|%d|%s|%s|%s|%s", lm_md5, terrain_seed, terrain_size, n, continent_radius, flat_center_radius, valley_floor_height, seabed_depth, mountain_height_multiplier, hills_height_multiplier, mesa_height_multiplier, collision_stride, str(enable_cave), str(DVec2(_webwood_layout, "center", WorldLandmarks.SPIDER_FOREST_CENTER)), str(WorldLandmarks.RAT_WARREN_MOUTH), str(WorldLandmarks.SKEL_CAVE_MOUTH));
     }
 
     public float _sample_cutout_tuck(float vx, float vz, float vy)
@@ -2108,7 +1922,10 @@ public partial class TerrainScene : Node3D
         return vy;
     }
 
-    public void _build_terrain_mesh(MeshInstance3D terrain_node)
+    public void _build_terrain_mesh(MeshInstance3D terrain_node) =>
+        BuildTerrainMesh(terrain_node, null).GetAwaiter().GetResult();
+
+    private async Task BuildTerrainMesh(MeshInstance3D terrain_node, DesktopWorldBoot boot)
     {
         int n = _get_active_subdivisions();
         float half = (terrain_size * 0.5f);
@@ -2144,6 +1961,7 @@ public partial class TerrainScene : Node3D
                         GeometryInstance3D.GIModeEnum gi_m = terrain_node.GIMode;
                         for (int si = 0; si < cached_pack.GetSurfaceCount(); si++)
                         {
+                            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                             ArrayMesh cm = new ArrayMesh();
                             cm.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, cached_pack.SurfaceGetArrays(si));
                             Vector2I coord = VVec2I(c_coords[si]);
@@ -2213,10 +2031,12 @@ public partial class TerrainScene : Node3D
         int idx = 0;
         for (int iz = 0; iz < row_count; iz++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             float v_coord = ((float)(iz) * inv_n);
             float z = grid_coords[iz];
             for (int ix = 0; ix < row_count; ix++)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 float u_coord = ((float)(ix) * inv_n);
                 float x = grid_coords[ix];
                 float h_val = sample_height(x, z);
@@ -2230,11 +2050,13 @@ public partial class TerrainScene : Node3D
         _cached_grid_heights_n = n;
         for (int iz = 0; iz < row_count; iz++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             int r_cur = (iz * row_count);
             int r_prev = (maxi((iz - 1), 0) * row_count);
             int r_next = (mini((iz + 1), n) * row_count);
             for (int ix = 0; ix < row_count; ix++)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 int ix_prev = maxi((ix - 1), 0);
                 int ix_next = mini((ix + 1), n);
                 Vector3 dx = (verts[(r_cur + ix_next)] - verts[(r_cur + ix_prev)]);
@@ -2252,7 +2074,6 @@ public partial class TerrainScene : Node3D
         chunks_root.Name = "TerrainChunks";
         terrain_node.AddChild(chunks_root);
         bool cut_cave_portal = (n >= 96);
-        int sub = _get_cave_cell_subdiv(n);
         int grid_chunks = 8;
         int cell_step = maxi(1, (int)(ceil(((float)(n) / (float)(grid_chunks)))));
         var vmap_local = new List<int>();
@@ -2268,6 +2089,7 @@ public partial class TerrainScene : Node3D
         List<Aabb> cache_aabbs = new List<Aabb>();
         for (int cz = 0; cz < grid_chunks; cz++)
         {
+            if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
             int iz0 = (cz * cell_step);
             if ((iz0 >= n))
             {
@@ -2276,6 +2098,7 @@ public partial class TerrainScene : Node3D
             int iz1 = mini((iz0 + cell_step), n);
             for (int cx = 0; cx < grid_chunks; cx++)
             {
+                if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
                 int ix0 = (cx * cell_step);
                 if ((ix0 >= n))
                 {
@@ -2305,6 +2128,7 @@ public partial class TerrainScene : Node3D
                             float x1 = grid_coords[(ix + 1)];
                             float u0_uv = ((float)(ix) * inv_n);
                             float u1_uv = ((float)((ix + 1)) * inv_n);
+                            int sub = WaterCellSubdiv(ix, iz, n);
                             int base_v = c_verts.Count;
                             int s_row = (sub + 1);
                             Vector3 n00 = normals[(r0 + ix)];
@@ -2581,8 +2405,7 @@ public partial class TerrainScene : Node3D
                 cache_pack.SetMeta("chunk_coords", ToGArray(cache_coords));
                 cache_pack.SetMeta("chunk_aabbs", ToGArray(cache_aabbs));
                 cache_pack.SetMeta("col_shape", built_col);
-                int save_flags = ((OS.GetName() == "Android") ? 0 : (int)(ResourceSaver.SaverFlags.Compress));
-                ResourceSaver.Save(cache_pack, tcache_path, (ResourceSaver.SaverFlags)(save_flags));
+                ResourceSaver.Save(cache_pack, tcache_path, ResourceSaver.SaverFlags.Compress);
             }
         }
     }
@@ -2592,7 +2415,6 @@ public partial class TerrainScene : Node3D
         int stride = collision_stride;
         var faces = new List<Vector3>();
         float cull_floor = (seabed_depth - 15.0f);
-        int sub = _get_cave_cell_subdiv(n);
         for (int iz = 0; iz < n; iz += stride)
         {
             for (int ix = 0; ix < n; ix += stride)
@@ -2625,6 +2447,7 @@ public partial class TerrainScene : Node3D
                             float x1 = _cached_grid_coords[(cix + 1)];
                             if (_is_cave_subdiv_cell(cix, ciz, n))
                             {
+                                int sub = WaterCellSubdiv(cix, ciz, n);
                                 for (int sz = 0; sz < sub; sz++)
                                 {
                                     float sz0 = lerpf(z0, z1, ((float)(sz) / (float)(sub)));
@@ -2723,9 +2546,8 @@ public partial class TerrainScene : Node3D
 
     public void _build_water_mesh(MeshInstance3D water_node)
     {
-        bool is_mob_rt = ((OS.GetName() == "Android"));
-        int rings = (Engine.IsEditorHint() ? 16 : ((is_mob_rt ? 20 : maxi(water_rings, 32))));
-        int segments = (Engine.IsEditorHint() ? 64 : ((is_mob_rt ? 96 : maxi(water_segments, 192))));
+        int rings = Engine.IsEditorHint() ? 16 : maxi(water_rings, 32);
+        int segments = Engine.IsEditorHint() ? 64 : maxi(water_segments, 192);
         float r_out = ocean_outer_radius;
         float r_in = maxf(1480.0f, (continent_radius - 1120.0f));
         float r_coast_end = maxf((r_in + 600.0f), (continent_radius + 650.0f));
@@ -2942,6 +2764,9 @@ public partial class TerrainScene : Node3D
     public static Vector2 _cached_grass_center = new Vector2(INF, INF);
     public Vector2 _grass_center = Vector2.Zero;
     public Node3D _player_ref = null;
+    internal const float SurfaceGrassHeightScale = 0.60f;
+    private static readonly StringName GrassSight = new("u_grass_sight");
+    private Vector4 _lastGrassSight;
     public ShaderMaterial _grass_mat = null;
     public Image _grass_map_image = null;
     public Texture2D _grass_map_tex = null;
@@ -3027,7 +2852,7 @@ public partial class TerrainScene : Node3D
         Vector2 w_c = DVec2(_webwood_layout, "center", WorldLandmarks.SPIDER_FOREST_CENTER);
         Vector2 w_s = DVec2(_webwood_layout, "trail_start", WorldLandmarks.SPIDER_TRAIL_START);
         Vector2 w_b = DVec2(_webwood_layout, "trail_bend", WorldLandmarks.SPIDER_TRAIL_BEND);
-        int tres = ((OS.GetName() == "Android") ? 256 : 512);
+        int tres = 512;
         string sig = FormatArgs("tm_road_v3|%d|%d|%.1f,%.1f|%.1f,%.1f|%.1f,%.1f", tres, terrain_seed, w_c.X, w_c.Y, w_s.X, w_s.Y, w_b.X, w_b.Y);
         if (((_trail_map_tex == null) || (_trail_map_sig != sig)))
         {
@@ -3188,11 +3013,40 @@ public partial class TerrainScene : Node3D
         {
             return true;
         }
-        if (WorldLandmarks.is_in_landmark_exclusion(x, z, true))
+        if (WorldLandmarks.is_in_landmark_exclusion(x, z, true, _scatterWebwoodCenter))
         {
             return true;
         }
         return false;
+    }
+
+    // Soften the dense edge beyond landmark clearings without spending another
+    // random draw or changing which plants survive the scatter pass.
+    private float GrassFringeScale(float x, float z)
+    {
+        var p = new Vector2(x, z);
+        float webDistSq = p.DistanceSquaredTo(_scatterWebwoodCenter);
+        if (webDistSq < 144f)
+            return Mathf.Lerp(0.22f, 1f, Mathf.SmoothStep(25f, 144f, webDistSq));
+
+        Vector2 local = p - WorldLandmarks.ALPINE_HOTSPRING_CENTER;
+        float along, across;
+        if (local.LengthSquared() < 32f * 32f)
+        {
+            along = (local.X + local.Y) * (0.7071f / 20.5f);
+            across = (local.Y - local.X) * (0.7071f / 12.5f);
+        }
+        else
+        {
+            local = p - WorldLandmarks.MESA_OASIS_CENTER;
+            if (local.LengthSquared() >= 32f * 32f) return 1f;
+            along = (local.X * 0.8f - local.Y * 0.6f) / 20f;
+            across = (local.X * 0.6f + local.Y * 0.8f) / 12f;
+        }
+        float bank = along * along + across * across;
+        if (bank >= 1.86f) return 1f;
+        float roughEdge = 0.08f * Mathf.Sin(local.X * 0.9f + local.Y * 1.3f);
+        return Mathf.Lerp(0.16f, 1f, Mathf.SmoothStep(0.92f, 1.78f, bank + roughEdge));
     }
 
     public void _ensure_grass_map()
@@ -3215,10 +3069,10 @@ public partial class TerrainScene : Node3D
                 return;
             }
         }
-        int res = ((OS.GetName() == "Android") ? 256 : 512);
+        int res = 512;
         string lm_md5 = FileAccess.GetMd5("res://scripts/WorldLandmarks.cs").Left(8);
         string vb_md5 = FileAccess.GetMd5("res://terrain/VillageBuilder.cs").Left(8);
-        string gm_sig = FormatArgs("gm_v1|%d|%d|%s|%s|%s|%s|%s", res, terrain_seed, str(grass_map_bounds), str(enable_cave), str(_webwood_layout), lm_md5, vb_md5);
+        string gm_sig = FormatArgs("gm_v2|%d|%d|%s|%s|%s|%s|%s", res, terrain_seed, str(grass_map_bounds), str(enable_cave), str(_webwood_layout), lm_md5, vb_md5);
         string gm_cache_path = "";
         if (!(Engine.IsEditorHint()))
         {
@@ -3445,16 +3299,24 @@ public partial class TerrainScene : Node3D
         _sync_grass_map_to_materials();
     }
 
+    private (Texture2D Map, Rect2 Bounds, ShaderMaterial Near, ShaderMaterial Far,
+        ShaderMaterial Wispy, ShaderMaterial WispyFar) _boundGrass;
+
     public void _sync_grass_map_to_materials()
     {
         _ensure_grass_map();
+        _lastGrassSight = default; // Also refresh newly bound close-range materials.
         Vector4 bounds_v = new Vector4(grass_map_bounds.Position.X, grass_map_bounds.Position.Y, grass_map_bounds.Size.X, grass_map_bounds.Size.Y);
+        _boundGrass = (_grass_map_tex, grass_map_bounds, _grass_mat, _grass_far_mat,
+            _grass_wispy_mat, _grass_wispy_far_mat);
         foreach (Variant _it1 in new GArray { _grass_mat, _grass_far_mat, _grass_wispy_mat, _grass_wispy_far_mat })
         {
             ShaderMaterial gm = VObj<ShaderMaterial>(_it1);
             if ((gm != null))
             {
                 gm.SetShaderParameter(new StringName("grass_map"), _grass_map_tex);
+                // Scale only rendered Y after the shared blade fraction is sampled.
+                gm.SetShaderParameter("terrain_grass_height_scale", SurfaceGrassHeightScale);
                 gm.SetShaderParameter(new StringName("grass_map_bounds"), bounds_v);
             }
         }
@@ -3549,7 +3411,7 @@ public partial class TerrainScene : Node3D
         RegionalScatterProfile rs = ((regional_scatter != null) ? regional_scatter : new RegionalScatterProfile());
         string lm_md5 = FileAccess.GetMd5("res://scripts/WorldLandmarks.cs").Left(8);
         string vb_md5 = FileAccess.GetMd5("res://terrain/VillageBuilder.cs").Left(8);
-        return FormatArgs("reg_v6|%s|%s|%d|%.1f|%d|%.1f|%s|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%s|%.1f,%d,%.1f,%d,%.1f,%d,%.1f,%d", lm_md5, vb_md5, terrain_seed, terrain_size, terrain_subdivisions, continent_radius, str(enable_cave), grass_spacing, grass_clearing_threshold, min_grass_normal_y, grass_slope_gravity_blend, grass_height_map_min, grass_height_map_max, str(_webwood_layout), rs.wolf_grass_radius, rs.wolf_grass_count, rs.rat_grass_radius, rs.rat_grass_count, rs.skel_grass_radius, rs.skel_grass_count, rs.village_grass_radius, rs.village_grass_count);
+        return FormatArgs("reg_v7|%s|%s|%d|%.1f|%d|%.1f|%s|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%s|%.1f,%d,%.1f,%d,%.1f,%d,%.1f,%d", lm_md5, vb_md5, terrain_seed, terrain_size, terrain_subdivisions, continent_radius, str(enable_cave), grass_spacing, grass_clearing_threshold, min_grass_normal_y, grass_slope_gravity_blend, grass_height_map_min, grass_height_map_max, str(_webwood_layout), rs.wolf_grass_radius, rs.wolf_grass_count, rs.rat_grass_radius, rs.rat_grass_count, rs.skel_grass_radius, rs.skel_grass_count, rs.village_grass_radius, rs.village_grass_count);
     }
 
     public string _build_grass_cache_sig(Vector2 center, int target_total)
@@ -3557,7 +3419,7 @@ public partial class TerrainScene : Node3D
         RegionalScatterProfile rs = ((regional_scatter != null) ? regional_scatter : new RegionalScatterProfile());
         string lm_md5 = FileAccess.GetMd5("res://scripts/WorldLandmarks.cs").Left(8);
         string vb_md5 = FileAccess.GetMd5("res://terrain/VillageBuilder.cs").Left(8);
-        return FormatArgs("v3_road_clear|%s|%s|%d|%.1f|%d|%.1f|%s|%.1f,%.1f|%d|%.1f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%s|%.1f,%d,%.1f,%d,%.1f,%d,%.1f,%d", lm_md5, vb_md5, terrain_seed, terrain_size, terrain_subdivisions, continent_radius, str(enable_cave), center.X, center.Y, target_total, grass_spawn_radius, grass_spacing, grass_clearing_threshold, min_grass_normal_y, grass_slope_gravity_blend, grass_height_map_min, grass_height_map_max, str(_webwood_layout), rs.wolf_grass_radius, rs.wolf_grass_count, rs.rat_grass_radius, rs.rat_grass_count, rs.skel_grass_radius, rs.skel_grass_count, rs.village_grass_radius, rs.village_grass_count);
+        return FormatArgs("v4_road_clear|%s|%s|%d|%.1f|%d|%.1f|%s|%.1f,%.1f|%d|%.1f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%s|%.1f,%d,%.1f,%d,%.1f,%d,%.1f,%d", lm_md5, vb_md5, terrain_seed, terrain_size, terrain_subdivisions, continent_radius, str(enable_cave), center.X, center.Y, target_total, grass_spawn_radius, grass_spacing, grass_clearing_threshold, min_grass_normal_y, grass_slope_gravity_blend, grass_height_map_min, grass_height_map_max, str(_webwood_layout), rs.wolf_grass_radius, rs.wolf_grass_count, rs.rat_grass_radius, rs.rat_grass_count, rs.skel_grass_radius, rs.skel_grass_count, rs.village_grass_radius, rs.village_grass_count);
     }
 
     public GArray _get_regional_pass_defs()
@@ -3592,13 +3454,6 @@ public partial class TerrainScene : Node3D
         foreach (Vector2 r_spot in WorldLandmarks.roadside_poi_spots)
         {
             pass_defs.Add(new GArray { r_spot, 18.0f, 750, -1.0f });
-        }
-        if ((OS.GetName() == "Android"))
-        {
-            foreach (Variant p in pass_defs)
-            {
-                VArr(p)[2] = maxi(150, (int)(round((VFloat(VArr(p)[2]) * 0.28f))));
-            }
         }
         return pass_defs;
     }
@@ -3715,7 +3570,7 @@ public partial class TerrainScene : Node3D
                     fwd = right.Cross(up_vec).Normalized();
                     float height_norm = clampf((((gm.Y - grass_height_map_min)) / maxf(0.01f, (grass_height_map_max - grass_height_map_min))), 0.0f, 1.0f);
                     float sxz = (lerpf(0.78f, 1.32f, height_norm) * rng.RandfRange(0.86f, 1.14f));
-                    float sy = (gm.Y * rng.RandfRange(0.84f, 1.16f));
+                    float sy = gm.Y * rng.RandfRange(0.84f, 1.16f) * GrassFringeScale(x, z);
                     Basis basis = new Basis((right * sxz), (up_vec * sy), (fwd * sxz));
                     Vector3 root_pos = new Vector3(x, (y - 0.03f), z);
                     Transform3D xf = new Transform3D(basis, root_pos);
@@ -3844,67 +3699,130 @@ public partial class TerrainScene : Node3D
         return xforms;
     }
 
+    // Keep only the public Godot API at the Variant boundary; a foliage recenter
+    // can regroup thousands of instances on the main thread.
+    private sealed class InstanceChunk
+    {
+        public readonly Vector2I Key;
+        public readonly List<Transform3D> Transforms = new();
+        public readonly List<Color> CustomData;
+        public float[] PackedGrass;
+        public int PathsApplied;
+        public Vector3 Min, Max;
+
+        public InstanceChunk(Vector2I key, Vector3 firstPosition, bool hasCustomData)
+        {
+            Key = key;
+            Min = Max = firstPosition;
+            if (hasCustomData)
+                CustomData = new();
+        }
+    }
+
     public void _build_chunked_multimeshes(Node3D parent_node, Mesh mesh, GArray transforms, float vis_end, float vis_margin, GeometryInstance3D.ShadowCastingSetting cast_shadow, Material material = null, float chunk_size = 48.0f, float aabb_grow_margin = 2.0f, string chunk_prefix = "Chunk_", float vis_begin = 0.0f, float vis_begin_margin = 0.0f, GArray custom_data = null)
     {
-        custom_data ??= new GArray();
-        foreach (Node child in parent_node.GetChildren())
+        var chunks = GroupChunks(transforms, chunk_size, custom_data);
+        InstallChunks(parent_node, mesh, chunks, vis_end, vis_margin, cast_shadow, material,
+            aabb_grow_margin, chunk_prefix, vis_begin, vis_begin_margin);
+    }
+
+    private static List<InstanceChunk> GroupChunks(GArray transforms, float chunk_size, GArray custom_data)
+    {
+        int count = transforms.Count;
+        bool has_custom = custom_data != null && custom_data.Count == count;
+        var byCell = new Dictionary<Vector2I, InstanceChunk>();
+        var chunks = new List<InstanceChunk>();
+        for (int i = 0; i < count; i++)
         {
-            if (child.Name.ToString().StartsWith(chunk_prefix))
-            {
-                parent_node.RemoveChild(child);
-                child.QueueFree();
-            }
-        }
-        if ((parent_node is MultiMeshInstance3D))
-        {
-            MultiMesh empty_mm = new MultiMesh();
-            empty_mm.TransformFormat = MultiMesh.TransformFormatEnum.Transform3D;
-            empty_mm.InstanceCount = 0;
-            ((((MultiMeshInstance3D)parent_node) as MultiMeshInstance3D)).Multimesh = empty_mm;
-        }
-        if (((transforms.Count == 0) || (mesh == null)))
-        {
-            return;
-        }
-        bool has_custom = (!((custom_data.Count == 0)) && (custom_data.Count == transforms.Count));
-        GDict chunk_map = new GDict();
-        GDict custom_map = new GDict();
-        for (int idx_t = 0; idx_t < transforms.Count; idx_t++)
-        {
-            Transform3D xf = VTransform3D(transforms[idx_t]);
+            Transform3D xf = VTransform3D(transforms[i]);
             Vector3 p = xf.Origin;
-            Vector2I key = new Vector2I((int)(floor((p.X / chunk_size))), (int)(floor((p.Z / chunk_size))));
-            GArray arr = VArr(DGet(chunk_map, key, new GArray()));
-            arr.Add(xf);
-            chunk_map[key] = arr;
-            if (has_custom)
+            var key = new Vector2I((int)floor(p.X / chunk_size), (int)floor(p.Z / chunk_size));
+            if (!byCell.TryGetValue(key, out var chunk))
             {
-                GArray carr = VArr(DGet(custom_map, key, new GArray()));
-                carr.Add(custom_data[idx_t]);
-                custom_map[key] = carr;
+                chunk = new InstanceChunk(key, p, has_custom);
+                byCell.Add(key, chunk);
+                chunks.Add(chunk); // Preserve the original first-seen node order.
+            }
+            chunk.Transforms.Add(xf);
+            if (has_custom)
+                chunk.CustomData.Add(VColor(custom_data[i]));
+            chunk.Min = chunk.Min.Min(p);
+            chunk.Max = chunk.Max.Max(p);
+        }
+
+        return chunks;
+    }
+
+    private const float GrassChunkSize = 32.0f;
+    private const float GrassChunkMargin = 2.0f;
+
+    // Runs on the existing scatter worker. No scene-tree or rendering calls here.
+    // Godot packs a 3D MultiMesh as three row-major vec4s per instance.
+    private List<InstanceChunk> PackMovingGrass(GArray transforms)
+    {
+        var chunks = GroupChunks(transforms, GrassChunkSize, null);
+        foreach (var chunk in chunks)
+        {
+            var center = new Aabb(chunk.Min, chunk.Max - chunk.Min).Grow(GrassChunkMargin).GetCenter();
+            var buffer = new float[chunk.Transforms.Count * 12];
+            int i = 0;
+            foreach (var t in chunk.Transforms)
+            {
+                var origin = t.Origin - center;
+                var b = t.Basis;
+                buffer[i++] = b.Row0.X; buffer[i++] = b.Row0.Y; buffer[i++] = b.Row0.Z; buffer[i++] = origin.X;
+                buffer[i++] = b.Row1.X; buffer[i++] = b.Row1.Y; buffer[i++] = b.Row1.Z; buffer[i++] = origin.Y;
+                buffer[i++] = b.Row2.X; buffer[i++] = b.Row2.Y; buffer[i++] = b.Row2.Z; buffer[i++] = origin.Z;
+            }
+            chunk.PackedGrass = buffer;
+            GroomPackedGrass(chunk,center);
+        }
+        return chunks;
+    }
+
+    private void InstallChunks(Node3D parent_node, Mesh mesh, List<InstanceChunk> chunks, float vis_end,
+        float vis_margin, GeometryInstance3D.ShadowCastingSetting cast_shadow, Material material,
+        float aabb_grow_margin, string chunk_prefix, float vis_begin = 0f, float vis_begin_margin = 0f,
+        bool streaming = false)
+    {
+        Dictionary<string, MultiMeshInstance3D> retained = null;
+        List<GrassChunk> next = null;
+        if (streaming && _grassLodChunks.TryGetValue(parent_node, out var current))
+        {
+            // Retain the live cells that overlap this window. In particular, never
+            // tear down the regional cache or rescan the complete scene tree here.
+            retained = new();
+            next = new(current.Length + chunks.Count);
+            foreach (var item in current)
+            {
+                if (item.MovingCell == null) next.Add(item);
+                else if (is_instance_valid(item.Node)) retained[item.MovingCell] = item.Node;
             }
         }
-        foreach (Variant _it2 in new GArray(chunk_map.Keys))
+        else
         {
-            Vector2I key = VVec2I(_it2);
-            GArray chunk_xforms = VArr(chunk_map[key]);
-            if ((chunk_xforms.Count == 0))
+            _grassLodChunks.Remove(parent_node);
+            _grassLodPositions.Remove(parent_node);
+            foreach (Node child in parent_node.GetChildren())
             {
-                continue;
+                if (child.Name.ToString().StartsWith(chunk_prefix))
+                {
+                    parent_node.RemoveChild(child);
+                    child.QueueFree();
+                }
             }
-            Vector3 min_pt = new Vector3(INF, INF, INF);
-            Vector3 max_pt = new Vector3(-INF, -INF, -INF);
-            for (int i = 0; i < chunk_xforms.Count; i++)
-            {
-                Vector3 o = (VTransform3D(chunk_xforms[i])).Origin;
-                min_pt.X = minf(min_pt.X, o.X);
-                min_pt.Y = minf(min_pt.Y, o.Y);
-                min_pt.Z = minf(min_pt.Z, o.Z);
-                max_pt.X = maxf(max_pt.X, o.X);
-                max_pt.Y = maxf(max_pt.Y, o.Y);
-                max_pt.Z = maxf(max_pt.Z, o.Z);
-            }
-            Aabb tight_aabb = new Aabb(min_pt, (max_pt - min_pt)).Grow(aabb_grow_margin);
+            if (parent_node is MultiMeshInstance3D holder)
+                holder.Multimesh = new MultiMesh { TransformFormat = MultiMesh.TransformFormatEnum.Transform3D };
+            if (chunks.Count == 0 || mesh == null)
+                return;
+        }
+        bool has_custom = chunks.Count > 0 && chunks[0].CustomData != null;
+        bool replant = !streaming && _grassPaths.Length>0 && (parent_node.Name=="Grass" || parent_node.Name=="GrassWispy");
+        foreach (var chunk in chunks)
+        {
+            Vector2I key = chunk.Key;
+            List<Transform3D> chunk_xforms = chunk.Transforms;
+            Aabb tight_aabb = new Aabb(chunk.Min, chunk.Max - chunk.Min).Grow(aabb_grow_margin);
             Vector3 center = tight_aabb.GetCenter();
             float half_diag = (tight_aabb.Size.Length() * 0.5f);
             MultiMesh mm = new MultiMesh();
@@ -3915,19 +3833,29 @@ public partial class TerrainScene : Node3D
             }
             mm.Mesh = mesh;
             mm.InstanceCount = chunk_xforms.Count;
-            GArray chunk_custom = (has_custom ? VArr(DGet(custom_map, key, new GArray())) : new GArray());
-            for (int i = 0; i < chunk_xforms.Count; i++)
+            if (chunk.PackedGrass != null)
             {
-                Transform3D xf = VTransform3D(chunk_xforms[i]);
-                xf.Origin -= center;
-                mm.SetInstanceTransform(i, xf);
-                if (has_custom)
+                // A first load can finish an in-flight scatter before path registration.
+                GroomPackedGrass(chunk,center);
+                mm.Buffer = chunk.PackedGrass;
+            }
+            else
+            {
+                for (int i = 0; i < chunk_xforms.Count; i++)
                 {
-                    mm.SetInstanceCustomData(i, VColor(chunk_custom[i]));
+                    Transform3D xf = chunk_xforms[i];
+                    xf.Origin -= center;
+                    mm.SetInstanceTransform(i, xf);
+                    if (has_custom)
+                    {
+                        mm.SetInstanceCustomData(i, chunk.CustomData[i]);
+                    }
                 }
             }
-            MultiMeshInstance3D chunk_inst = new MultiMeshInstance3D();
-            chunk_inst.Name = FormatArgs("%s%d_%d", chunk_prefix, key.X, key.Y);
+            string name = FormatArgs("%s%d_%d", chunk_prefix, key.X, key.Y);
+            MultiMeshInstance3D chunk_inst = null;
+            bool reused = retained != null && retained.Remove(name, out chunk_inst);
+            if (!reused) chunk_inst = new MultiMeshInstance3D { Name = name };
             chunk_inst.Position = center;
             chunk_inst.Multimesh = mm;
             if ((material != null))
@@ -3959,7 +3887,20 @@ public partial class TerrainScene : Node3D
             chunk_inst.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
             tight_aabb.Position -= center;
             chunk_inst.CustomAabb = tight_aabb;
-            parent_node.AddChild(chunk_inst);
+            if (replant) GroomExistingGrass(chunk_inst);
+            if (!reused) parent_node.AddChild(chunk_inst);
+            else chunk_inst.ResetPhysicsInterpolation();
+            next?.Add(new GrassChunk(chunk_inst, center + tight_aabb.GetCenter(), name));
+        }
+        if (next != null)
+        {
+            foreach (var obsolete in retained.Values)
+            {
+                parent_node.RemoveChild(obsolete);
+                obsolete.QueueFree();
+            }
+            _grassLodChunks[parent_node] = next.ToArray();
+            _dirtyMovingGrass.Add(parent_node);
         }
     }
     public Mesh _cached_grass_lod_mesh = null;
@@ -3980,7 +3921,8 @@ public partial class TerrainScene : Node3D
         float u1 = (wispy ? 0.034f : 0.197f);
         float um = (((u0 + u1)) * 0.5f);
         float w0 = (!(wispy) ? 0.072f : 0.068f);
-        float w1 = (w0 * 0.56f);
+        // Beyond 48 m, keep every blade's base width, root and leaning tip,
+        // but drop the sub-pixel bend: eight triangles per tuft instead of 24.
         for (int b = 0; b < blade_count; b++)
         {
             float ang = VFloat(angles[b]);
@@ -3991,27 +3933,16 @@ public partial class TerrainScene : Node3D
             int bv = verts.Count;
             verts.Add((off + (rot * new Vector3(-w0, 0.0f, 0.0f))));
             verts.Add((off + (rot * new Vector3(w0, 0.0f, 0.0f))));
-            verts.Add((off + (rot * new Vector3(-w1, (h * 0.54f), (lean * 0.42f)))));
-            verts.Add((off + (rot * new Vector3(w1, (h * 0.54f), (lean * 0.42f)))));
             verts.Add((off + (rot * new Vector3(0.0f, h, lean))));
-            for (int _ni = 0; _ni < 5; _ni++)
-            {
-                normals.Add(Vector3.Up);
-            }
+            normals.Add(Vector3.Up);
+            normals.Add(Vector3.Up);
+            normals.Add(Vector3.Up);
             uvs.Add(new Vector2(u0, 0.96f));
             uvs.Add(new Vector2(u1, 0.96f));
-            uvs.Add(new Vector2(u0, 0.48f));
-            uvs.Add(new Vector2(u1, 0.48f));
             uvs.Add(new Vector2(um, 0.04f));
-            indices.Add((bv + 0));
-            indices.Add((bv + 1));
-            indices.Add((bv + 2));
-            indices.Add((bv + 1));
-            indices.Add((bv + 3));
-            indices.Add((bv + 2));
-            indices.Add((bv + 2));
-            indices.Add((bv + 3));
-            indices.Add((bv + 4));
+            indices.Add(bv);
+            indices.Add(bv + 1);
+            indices.Add(bv + 2);
         }
         GArray arrays = new GArray();
         arrays.Resize((int)(Mesh.ArrayType.Max));
@@ -4116,7 +4047,26 @@ public partial class TerrainScene : Node3D
     public Vector3 _last_grass_lod_cam_pos = new Vector3(1e9f, 1e9f, 1e9f);
     public Node3D _grass_holder_ref = null;
     public Node3D _grass_wispy_holder_ref = null;
-    public List<MultiMeshInstance3D> _tree_chunks_arr = new List<MultiMeshInstance3D>();
+    // Chunk centers and bounds are immutable between forest rebuilds. Keep the
+    // hot shadow test in managed memory; only cross into Godot for transitions.
+    private sealed class TreeShadowChunk
+    {
+        public readonly MultiMeshInstance3D Node;
+        public readonly Vector3 Center;
+        public readonly float RadiusSquared;
+        public bool Enabled;
+
+        public TreeShadowChunk(MultiMeshInstance3D node)
+        {
+            Node = node;
+            Center = node.Position;
+            float radius = 54.0f + VFloat(node.GetMeta("half_diag", 20.0f));
+            RadiusSquared = radius * radius;
+            Enabled = node.CastShadow == GeometryInstance3D.ShadowCastingSetting.On;
+        }
+    }
+
+    private readonly List<TreeShadowChunk> _tree_chunks_arr = new();
     public Vector3 _last_tree_shadow_cam = new Vector3(1e9f, 1e9f, 1e9f);
     public int _grass_worker_task_id = -1;
     public Vector2 _grass_worker_center = Vector2.Zero;
@@ -4145,7 +4095,7 @@ public partial class TerrainScene : Node3D
             {
                 if (((sub is MultiMeshInstance3D) && ((MultiMeshInstance3D)sub).Name.ToString().StartsWith("Chunk_")))
                 {
-                    _tree_chunks_arr.Add((((MultiMeshInstance3D)sub) as MultiMeshInstance3D));
+                    _tree_chunks_arr.Add(new TreeShadowChunk((MultiMeshInstance3D)sub));
                 }
             }
         }
@@ -4162,27 +4112,26 @@ public partial class TerrainScene : Node3D
             return;
         }
         _last_tree_shadow_cam = cam_pos;
-        const float TREE_SHADOW_DIST = 54.0f;
-        foreach (MultiMeshInstance3D tmi in _tree_chunks_arr)
+        foreach (var chunk in _tree_chunks_arr)
         {
-            if (((tmi == null) || !(is_instance_valid(tmi))))
-            {
+            bool enabled = chunk.Center.DistanceSquaredTo(cam_pos) <= chunk.RadiusSquared;
+            if (enabled == chunk.Enabled || !is_instance_valid(chunk.Node))
                 continue;
-            }
-            float hd = VFloat(tmi.GetMeta("half_diag", 20.0f));
-            float r_max = (TREE_SHADOW_DIST + hd);
-            bool want_sh = (tmi.Position.DistanceSquaredTo(cam_pos) <= (r_max * r_max));
-            GeometryInstance3D.ShadowCastingSetting target_sh = (want_sh ? GeometryInstance3D.ShadowCastingSetting.On : GeometryInstance3D.ShadowCastingSetting.Off);
-            if ((tmi.CastShadow != target_sh))
-            {
-                tmi.CastShadow = target_sh;
-            }
+            chunk.Node.CastShadow = enabled ? GeometryInstance3D.ShadowCastingSetting.On :
+                GeometryInstance3D.ShadowCastingSetting.Off;
+            chunk.Enabled = enabled;
         }
     }
 
+    private List<InstanceChunk> _pendingCommonGrass;
+    private List<InstanceChunk> _pendingWispyGrass;
+
     public void _grass_recenter_worker(Vector2 target_c)
     {
-        _grass_worker_res = build_dynamic_grass_data(target_c);
+        var result = build_dynamic_grass_data(target_c);
+        _pendingCommonGrass = PackMovingGrass(VArr(result["common"]));
+        _pendingWispyGrass = PackMovingGrass(VArr(result["wispy"]));
+        _grass_worker_res = result;
     }
     public float _grass_recenter_cooldown = 0.0f;
 
@@ -4210,8 +4159,19 @@ public partial class TerrainScene : Node3D
         {
             _grass_wispy_far_mat = _grass_far_mat;
         }
-        _sync_grass_map_to_materials();
+        // Paint and explicit rebuilds still sync immediately. Ordinary frames only
+        // rebind uniforms when the map, bounds, or a material actually changed.
+        if (_grass_map_tex == null || _boundGrass != (_grass_map_tex, grass_map_bounds,
+                _grass_mat, _grass_far_mat, _grass_wispy_mat, _grass_wispy_far_mat))
+            _sync_grass_map_to_materials();
     }
+
+    // A holder contains static regional and moving grass chunks. Snapshot their
+    // local centers once per layout; a stream swap invalidates the old snapshot.
+    private readonly record struct GrassChunk(MultiMeshInstance3D Node, Vector3 Center, string MovingCell);
+    private readonly HashSet<Node3D> _dirtyMovingGrass = new();
+    private readonly Dictionary<Node3D, GrassChunk[]> _grassLodChunks = new();
+    private readonly Dictionary<Node3D, Vector3> _grassLodPositions = new();
 
     public void _update_grass_chunk_lod(Node3D holder, ShaderMaterial near_mat, ShaderMaterial far_mat, Mesh near_mesh, Mesh far_mesh, Vector3 cam_pos)
     {
@@ -4219,29 +4179,58 @@ public partial class TerrainScene : Node3D
         {
             return;
         }
-        foreach (Node ch in holder.GetChildren())
+        if (!_grassLodChunks.TryGetValue(holder, out var chunks))
         {
-            MultiMeshInstance3D mmi = (ch as MultiMeshInstance3D);
-            if ((mmi == null))
+            var found = new List<GrassChunk>(holder.GetChildCount());
+            foreach (Node child in holder.GetChildren())
             {
-                continue;
-            }
-            Vector3 center = (mmi.Position + mmi.CustomAabb.GetCenter());
-            float d_sq = cam_pos.DistanceSquaredTo(center);
-            ShaderMaterial target_mat = ((d_sq > 1024.0f) ? far_mat : near_mat);
-            if ((mmi.MaterialOverride != target_mat))
-            {
-                mmi.MaterialOverride = target_mat;
-            }
-            if ((((near_mesh != null) && (far_mesh != null)) && (mmi.Multimesh != null)))
-            {
-                Mesh target_mesh = ((d_sq > 2304.0f) ? far_mesh : near_mesh);
-                if ((mmi.Multimesh.Mesh != target_mesh))
+                if (child is MultiMeshInstance3D node)
                 {
-                    mmi.Multimesh.Mesh = target_mesh;
+                    string name = node.Name.ToString();
+                    found.Add(new GrassChunk(node, node.Position + node.CustomAabb.GetCenter(),
+                        name.StartsWith("Chunk_", StringComparison.Ordinal) ? name : null));
                 }
             }
+            _grassLodChunks[holder] = chunks = found.ToArray();
         }
+        bool initial = !_grassLodPositions.TryGetValue(holder, out var last);
+        bool moved = _dirtyMovingGrass.Remove(holder);
+        foreach (var chunk in chunks)
+        {
+            bool first = initial || (moved && chunk.MovingCell != null);
+            float d = cam_pos.DistanceSquaredTo(chunk.Center);
+            float old = last.DistanceSquaredTo(chunk.Center);
+            bool matChange = first || (old > 1024.0f) != (d > 1024.0f);
+            bool meshChange = first || (old > 2304.0f) != (d > 2304.0f);
+            if ((!matChange && !meshChange) || !is_instance_valid(chunk.Node))
+                continue;
+            if (matChange)
+            {
+                ShaderMaterial mat = d > 1024.0f ? far_mat : near_mat;
+                if (chunk.Node.MaterialOverride != mat)
+                    chunk.Node.MaterialOverride = mat;
+            }
+            if (meshChange && near_mesh != null && far_mesh != null && chunk.Node.Multimesh is { } mm)
+            {
+                Mesh mesh = d > 2304.0f ? far_mesh : near_mesh;
+                if (mm.Mesh != mesh)
+                    mm.Mesh = mesh;
+            }
+        }
+        _grassLodPositions[holder] = cam_pos;
+    }
+
+    private void UpdateGrassSightline()
+    {
+        if (_player_ref is not Slime slime) return;
+        Vector3 p = slime.get_visual_position();
+        float radius = Mathf.Clamp(slime.slime_scale * 2f + 0.30f, 0.68f, 1.90f);
+        var sight = new Vector4(p.X, p.Y, p.Z, radius);
+        if ((sight - _lastGrassSight).LengthSquared() < 0.0001f) return;
+        _lastGrassSight = sight;
+        _grass_mat?.SetShaderParameter(GrassSight, sight);
+        if (_grass_wispy_mat != _grass_mat)
+            _grass_wispy_mat?.SetShaderParameter(GrassSight, sight);
     }
 
     public override void _Process(double _delta_d)
@@ -4251,14 +4240,11 @@ public partial class TerrainScene : Node3D
         {
             return;
         }
-        if (!_android_build_in_progress)
+        _regionCullAccum += delta;
+        if (_regionCullAccum >= 0.4f)
         {
-            _regionCullAccum += delta;
-            if (_regionCullAccum >= 0.4f)
-            {
-                _regionCullAccum = 0.0f;
-                _update_region_distance_culling(false);
-            }
+            _regionCullAccum = 0.0f;
+            _update_region_distance_culling(false);
         }
         if ((_grass_holder_ref == null))
         {
@@ -4300,6 +4286,7 @@ public partial class TerrainScene : Node3D
                 }
             }
             _ensure_grass_far_materials();
+            UpdateGrassSightline();
             Viewport vp = GetViewport();
             Camera3D cam = ((vp != null) ? vp.GetCamera3D() : null);
             Vector3 lod_pos = ((cam != null) ? cam.GlobalPosition : p_pos);
@@ -4324,16 +4311,19 @@ public partial class TerrainScene : Node3D
                     _cached_grass_count = grass_count;
                     _cached_grass_center = _grass_worker_center;
                     _grass_worker_res = new GDict();
-                    MultiMeshInstance3D gn_a = (_grass_holder_ref as MultiMeshInstance3D);
-                    MultiMeshInstance3D wn_a = (_grass_wispy_holder_ref as MultiMeshInstance3D);
-                    if ((gn_a != null))
-                    {
-                        _build_grass_multimesh(gn_a, false);
-                    }
-                    if ((wn_a != null))
-                    {
-                        _build_grass_wispy_multimesh(wn_a, false);
-                    }
+                    // The worker has finished. Submit one buffer per chunk instead of
+                    // round-tripping every transform through Variant again on this frame.
+                    float visibility = _get_effective_grass_vis_end();
+                    if (_grass_holder_ref != null)
+                        InstallChunks(_grass_holder_ref, _get_grass_mesh(), _pendingCommonGrass,
+                            visibility, grass_visibility_margin, GeometryInstance3D.ShadowCastingSetting.Off,
+                            _grass_mat, GrassChunkMargin, "Chunk_", streaming: true);
+                    if (_grass_wispy_holder_ref != null)
+                        InstallChunks(_grass_wispy_holder_ref, _get_wispy_grass_mesh(), _pendingWispyGrass,
+                            visibility, grass_visibility_margin, GeometryInstance3D.ShadowCastingSetting.Off,
+                            _grass_wispy_mat ?? _grass_mat, GrassChunkMargin, "Chunk_", streaming: true);
+                    _pendingCommonGrass = null;
+                    _pendingWispyGrass = null;
                     _last_grass_lod_cam_pos = new Vector3(1e9f, 1e9f, 1e9f);
                     if ((new Vector2(p_pos.X, p_pos.Z).DistanceTo(_grass_center) > trigger_dist))
                     {
@@ -4354,37 +4344,6 @@ public partial class TerrainScene : Node3D
                 _grass_worker_task_id = (int)(WorkerThreadPool.AddTask(Callable.From(() => _grass_recenter_worker(p_xz)), false, "GrassRecenter"));
             }
         }
-    }
-
-    private void _apply_android_performance_pass()
-    {
-        if (Engine.IsEditorHint() || OS.GetName() != "Android")
-        {
-            return;
-        }
-        var stack = new Stack<Node>();
-        stack.Push(this);
-        while (stack.Count > 0)
-        {
-            Node cur = stack.Pop();
-            if (cur is Light3D l)
-            {
-                l.ShadowEnabled = false;
-            }
-            foreach (Node ch in cur.GetChildren())
-            {
-                stack.Push(ch);
-            }
-        }
-        Viewport vp = GetViewport();
-        Camera3D cam = vp?.GetCamera3D();
-        if (cam != null)
-        {
-            cam.Far = minf(cam.Far, 900.0f);
-        }
-        SlimeSettings st = SlimeSettings.get_or_create();
-        st?._apply_terrain_visibility_ranges(this, st.get_quality_preset());
-        _androidPerfApplied = true;
     }
 
     private Vector2 _compute_node_xz_center(Node3D node)
@@ -4528,7 +4487,6 @@ public partial class TerrainScene : Node3D
         {
             return;
         }
-        bool isAndroid = (OS.GetName() == "Android");
         Vector2 pXz = new Vector2(-101.71f, -84.55f);
         if (_player_ref != null && is_instance_valid(_player_ref))
         {
@@ -4543,7 +4501,7 @@ public partial class TerrainScene : Node3D
             }
         }
 
-        // Underground regions: 100% invisible from far away on both Desktop & Android
+        // Underground regions: invisible from far away
         Node skelN = GetNodeOrNull("SkeletonCryptRegion");
         if (skelN != null) _toggle_region_hysteresis(skelN, pXz, WorldLandmarks.SKEL_CAVE_MOUTH, 300.0f, force);
         Node ratN = GetNodeOrNull("RatWarrenRegion");
@@ -4551,18 +4509,9 @@ public partial class TerrainScene : Node3D
         Node caveN = GetNodeOrNull("Cave");
         if (caveN != null) _toggle_region_hysteresis(caveN, pXz, new Vector2(-100.0f, -85.0f), 420.0f, force);
 
-        // Above-ground regions: full subtree cull on Android; only gate distant particles on Desktop to keep silhouettes intact
+        // Above-ground regions: gate only distant particles to keep silhouettes intact
         Node villageN = GetNodeOrNull("Village");
-        Node villageReg = GetNodeOrNull("VillageRegion");
-        if (isAndroid)
-        {
-            if (villageN != null) _toggle_region_hysteresis(villageN, pXz, new Vector2(600.0f, 2260.0f), 420.0f, force);
-            if (villageReg != null) _toggle_region_hysteresis(villageReg, pXz, new Vector2(600.0f, 2260.0f), 420.0f, force);
-        }
-        else
-        {
-            if (villageN != null) _toggle_region_particles_hysteresis(villageN, pXz, new Vector2(600.0f, 2260.0f), 360.0f, force);
-        }
+        if (villageN != null) _toggle_region_particles_hysteresis(villageN, pXz, new Vector2(600.0f, 2260.0f), 360.0f, force);
 
         Node cozyN = GetNodeOrNull("CozyBiomes");
         if (cozyN != null)
@@ -4572,8 +4521,7 @@ public partial class TerrainScene : Node3D
                 if (ch is Node3D ch3d && ch.Name != "CozyBiomesColliders")
                 {
                     Vector2 c = _compute_node_xz_center(ch3d);
-                    if (isAndroid) _toggle_region_hysteresis(ch3d, pXz, c, 360.0f, force);
-                    else _toggle_region_particles_hysteresis(ch3d, pXz, c, 360.0f, force);
+                    _toggle_region_particles_hysteresis(ch3d, pXz, c, 360.0f, force);
                 }
             }
         }
@@ -4586,23 +4534,23 @@ public partial class TerrainScene : Node3D
                 if (ch is Node3D ch3d)
                 {
                     Vector2 c = _compute_node_xz_center(ch3d);
-                    if (isAndroid) _toggle_region_hysteresis(ch3d, pXz, c, 360.0f, force);
-                    else _toggle_region_particles_hysteresis(ch3d, pXz, c, 360.0f, force);
+                    _toggle_region_particles_hysteresis(ch3d, pXz, c, 360.0f, force);
                 }
             }
         }
     }
     public static readonly GArray TREE_ASSET_PATHS = new GArray { "res://assets/nature/CommonTree_1.gltf", "res://assets/nature/CommonTree_2.gltf", "res://assets/nature/Pine_1.gltf", "res://assets/nature/Pine_2.gltf", "res://assets/nature_extra/BirchTree_1.gltf", "res://assets/nature_extra/BirchTree_3.gltf", "res://assets/nature_extra/MapleTree_1.gltf", "res://assets/nature_extra/MapleTree_2.gltf", "res://assets/nature_extra/DeadTree_1.gltf" };
     public static readonly GArray TREE_NODE_NAMES = new GArray { "CommonTree1", "CommonTree2", "Pine1", "Pine2", "BirchTree1", "BirchTree3", "MapleTree1", "MapleTree2", "DeadTree1" };
-    public static readonly GArray TREE_IMPOSTOR_STYLES = new GArray { 0, 0, 1, 1, 2, 2, 3, 3, 4 };
-    public static readonly GArray TREE_BARK_TEX_PATHS = new GArray { "res://assets/nature/Bark_NormalTree.png", "res://assets/nature/Bark_NormalTree.png", "res://assets/nature/Bark_NormalTree.png", "res://assets/nature/Bark_NormalTree.png", "res://assets/nature_extra/BirchTree_Bark.jpg", "res://assets/nature_extra/BirchTree_Bark.jpg", "res://assets/nature_extra/MapleTree_Bark.jpg", "res://assets/nature_extra/MapleTree_Bark.jpg", "res://assets/nature_extra/NormalTree_Bark.jpg" };
-    public static readonly GArray TREE_LEAF_TEX_PATHS = new GArray { "res://assets/nature/Leaves_NormalTree_C.png", "res://assets/nature/Leaves_NormalTree_C.png", "res://assets/nature/Leaf_Pine_C.png", "res://assets/nature/Leaf_Pine_C.png", "res://assets/nature_extra/BirchTree_Leaves.png", "res://assets/nature_extra/BirchTree_Leaves.png", "res://assets/nature_extra/MapleTree_Leaves.png", "res://assets/nature_extra/MapleTree_Leaves.png", "" };
+    private const string TreeAtlasPath = "res://terrain/textures/tree_impostors.res";
+    public int _tree_archetype_count() => TREE_ASSET_PATHS.Count;
     public List<Mesh> _cached_tree_meshes = new List<Mesh>();
     public Mesh _cached_merged_tree_impostor_mesh = null;
     public List<Vector3> _cached_tree_impostor_dims = new List<Vector3>();
     public Shader _tree_impostor_shader = null;
-    public GDict _tree_eat_grid = new GDict();
-    public bool _tree_eat_grid_built = false;
+    private const float TreeBiteCell = 32f;
+    private const float TreeRenderCell = 72f;
+    private readonly Dictionary<Vector2I, List<int>> _biteTrees = new();
+    private float _largestTrunk;
     public Rid _tree_trunk_body_rid = new Rid();
 
     public StandardMaterial3D _make_tree_bark_mat(string albedo_path, string normal_path = "")
@@ -4691,75 +4639,6 @@ public partial class TerrainScene : Node3D
         return null;
     }
 
-    public Texture2DArray _build_tex_array(GArray paths, Color fallback_color)
-    {
-        int tex_sz = ((OS.GetName() == "Android") ? 128 : 256);
-        List<Image> imgs = new List<Image>();
-        GDict seen = new GDict();
-        Image fallback_img = null;
-        foreach (Variant p in paths)
-        {
-            Image img = null;
-            string path_s = str(p);
-            if (!(string.IsNullOrEmpty(path_s)))
-            {
-                if (seen.ContainsKey(path_s))
-                {
-                    img = VObj<Image>(seen[path_s]);
-                }
-                else
-                {
-                    Texture2D tex = (GD.Load(path_s) as Texture2D);
-                    if ((tex != null))
-                    {
-                        img = tex.GetImage();
-                        if ((img != null))
-                        {
-                            img = (img.Duplicate() as Image);
-                            if (img.IsCompressed())
-                            {
-                                if ((img.Decompress() != Error.Ok))
-                                {
-                                    img = null;
-                                }
-                            }
-                            if ((img != null))
-                            {
-                                if (((img.GetWidth() != tex_sz) || (img.GetHeight() != tex_sz)))
-                                {
-                                    img.Resize(tex_sz, tex_sz, Image.Interpolation.Bilinear);
-                                }
-                                img.Convert(Image.Format.Rgba8);
-                                img.GenerateMipmaps();
-                            }
-                        }
-                    }
-                    if ((img != null))
-                    {
-                        seen[path_s] = img;
-                    }
-                }
-            }
-            if ((img == null))
-            {
-                if ((fallback_img == null))
-                {
-                    fallback_img = Image.Create(tex_sz, tex_sz, true, Image.Format.Rgba8);
-                    fallback_img.Fill(fallback_color);
-                    fallback_img.GenerateMipmaps();
-                }
-                img = fallback_img;
-            }
-            imgs.Add(img);
-        }
-        Texture2DArray arr_tex = new Texture2DArray();
-        if ((arr_tex.CreateFromImages(ToGodotTypedArray(imgs)) == Error.Ok))
-        {
-            return arr_tex;
-        }
-        return null;
-    }
-
     public void _ensure_tree_impostor_assets()
     {
         if (((_cached_merged_tree_impostor_mesh != null) && !((_cached_tree_impostor_dims.Count == 0))))
@@ -4770,30 +4649,24 @@ public partial class TerrainScene : Node3D
         {
             _tree_impostor_shader = (GD.Load("res://terrain/tree_impostor.gdshader") as Shader);
         }
-        _cached_tree_impostor_dims.Clear();
+        // One baked model projection per species replaces two runtime-built arrays
+        // of loose leaf and bark sprites. Keep one instanced quad for each far tree.
+        Texture2DArray atlas = GD.Load<Texture2DArray>(TreeAtlasPath);
+        if (atlas == null || atlas.GetLayers() != TREE_ASSET_PATHS.Count || !atlas.HasMipmaps())
+        {
+            GD.PushError("Invalid tree atlas. Rebuild with res://tools/bake_tree_impostors.gd.");
+            return;
+        }
+        if (_tree_impostor_shader == null)
+            return;
+
         float max_hw = 1.4f;
         float max_h = 4.0f;
         for (int i = 0; i < TREE_ASSET_PATHS.Count; i++)
         {
-            Mesh m3d = _get_tree_mesh(i);
-            float half_w = 3.2f;
-            float min_y = 0.0f;
-            float max_y = 9.0f;
-            if ((m3d != null))
-            {
-                Aabb aabb = m3d.GetAabb();
-                half_w = maxf(maxf(absf(aabb.Position.X), absf(aabb.End.X)), maxf(absf(aabb.Position.Z), absf(aabb.End.Z)));
-                half_w = maxf((half_w * 1.05f), 1.4f);
-                min_y = minf(aabb.Position.Y, 0.0f);
-                max_y = maxf(aabb.End.Y, 4.0f);
-            }
-            max_hw = maxf(max_hw, half_w);
-            max_h = maxf(max_h, max_y);
-            _cached_tree_impostor_dims.Add(new Vector3(half_w, min_y, max_y));
-        }
-        if ((_tree_impostor_shader == null))
-        {
-            return;
+            Vector3 dims = _get_tree_impostor_dims(i);
+            max_hw = maxf(max_hw, dims.X);
+            max_h = maxf(max_h, dims.Z);
         }
         var verts = new Vector3[]
         {
@@ -4823,16 +4696,7 @@ public partial class TerrainScene : Node3D
         ShaderMaterial mat = new ShaderMaterial();
         mat.Shader = _tree_impostor_shader;
         mat.SetShaderParameter(new StringName("u_webwood_center"), get_webwood_center());
-        Texture2DArray bark_arr = _build_tex_array(TREE_BARK_TEX_PATHS, new Color(0.36f, 0.28f, 0.22f, 1.0f));
-        if ((bark_arr != null))
-        {
-            mat.SetShaderParameter(new StringName("bark_textures"), bark_arr);
-        }
-        Texture2DArray leaf_arr = _build_tex_array(VArr(TREE_LEAF_TEX_PATHS.slice(0, 8)), new Color(0.28f, 0.48f, 0.22f, 0.0f));
-        if ((leaf_arr != null))
-        {
-            mat.SetShaderParameter(new StringName("leaf_textures"), leaf_arr);
-        }
+        mat.SetShaderParameter("tree_textures", atlas);
         imp_mesh.SurfaceSetMaterial(0, mat);
         _cached_merged_tree_impostor_mesh = imp_mesh;
     }
@@ -4843,15 +4707,28 @@ public partial class TerrainScene : Node3D
         return _cached_merged_tree_impostor_mesh;
     }
 
+    // Shared by the offline baker and the instancer. Baking must not need an existing atlas.
     public Vector3 _get_tree_impostor_dims(int archetype)
     {
-        _ensure_tree_impostor_assets();
-        if (((archetype >= 0) && (archetype < _cached_tree_impostor_dims.Count)))
+        if (archetype < 0 || archetype >= TREE_ASSET_PATHS.Count)
+            return new Vector3(3.2f, 0.0f, 9.0f);
+        while (_cached_tree_impostor_dims.Count <= archetype)
         {
-            return _cached_tree_impostor_dims[archetype];
+            Mesh mesh = _get_tree_mesh(_cached_tree_impostor_dims.Count);
+            Vector3 dims = new Vector3(3.2f, 0.0f, 9.0f);
+            if (mesh != null)
+            {
+                Aabb bounds = mesh.GetAabb();
+                float radius = maxf(maxf(absf(bounds.Position.X), absf(bounds.End.X)),
+                                    maxf(absf(bounds.Position.Z), absf(bounds.End.Z)));
+                dims = new Vector3(maxf(radius * 1.05f, 1.4f),
+                                   minf(bounds.Position.Y, 0.0f), maxf(bounds.End.Y, 4.0f));
+            }
+            _cached_tree_impostor_dims.Add(dims);
         }
-        return new Vector3(3.2f, 0.0f, 9.0f);
+        return _cached_tree_impostor_dims[archetype];
     }
+
     public List<GDict> _cached_tree_data = new List<GDict>();
     public List<GDict> _spider_forest_trees = new List<GDict>();
 
@@ -4878,7 +4755,7 @@ public partial class TerrainScene : Node3D
         {
             return false;
         }
-        if (WorldLandmarks.is_in_landmark_exclusion(jx, jz, false))
+        if (WorldLandmarks.is_in_landmark_exclusion(jx, jz, false, _scatterWebwoodCenter))
         {
             return false;
         }
@@ -4975,7 +4852,7 @@ public partial class TerrainScene : Node3D
         string tcache_path = "";
         if (!(Engine.IsEditorHint()))
         {
-            tcache_sig = FormatArgs("tr_v3|%d|%d|%d|%.1f|%.1f|%.1f|%s|%s", terrain_seed, tree_seed, target_count, tree_clearing_radius, tree_spawn_radius, tree_min_height, str(enable_cave), str(_webwood_layout));
+            tcache_sig = FormatArgs("tr_v4|%d|%d|%d|%.1f|%.1f|%.1f|%s|%s", terrain_seed, tree_seed, target_count, tree_clearing_radius, tree_spawn_radius, tree_min_height, str(enable_cave), str(_webwood_layout));
             tcache_path = Format("user://cache/trees_%s.dat", tcache_sig.Md5Text().Left(12));
             if (FileAccess.FileExists(tcache_path))
             {
@@ -5422,6 +5299,9 @@ public partial class TerrainScene : Node3D
             colliders_node.CollisionLayer = (uint)(4);
         }
         List<GDict> tree_data = build_tree_data();
+        _biteTrees.Clear();
+        TreeShadeRevision++;
+        _largestTrunk = 0f;
         List<GArray> grouped_xforms = new List<GArray>();
         for (int _i = 0; _i < TREE_ASSET_PATHS.Count; _i++)
         {
@@ -5460,7 +5340,7 @@ public partial class TerrainScene : Node3D
                     ch.QueueFree();
                 }
             }
-            _build_chunked_multimeshes(node, mesh, grouped_xforms[a], vis_3d, 10.0f, GeometryInstance3D.ShadowCastingSetting.On, null, 72.0f, 12.0f, "Chunk_", 0.0f, 0.0f);
+            _build_chunked_multimeshes(node, mesh, grouped_xforms[a], vis_3d, 10.0f, GeometryInstance3D.ShadowCastingSetting.On, null, TreeRenderCell, 12.0f, "Chunk_", 0.0f, 0.0f);
         }
         MultiMeshInstance3D imp_holder = (trees_node.GetNodeOrNull("ImpostorForest") as MultiMeshInstance3D);
         if ((imp_holder == null))
@@ -5485,7 +5365,7 @@ public partial class TerrainScene : Node3D
                 all_imp_xforms.Add(VTransform3D(t["transform"]));
                 all_imp_custom.Add(new Color((float)(arch), dims.X, dims.Y, dims.Z));
             }
-            _build_chunked_multimeshes(imp_holder, imp_mesh, ToGArray(all_imp_xforms), vis_impostor, 25.0f, GeometryInstance3D.ShadowCastingSetting.Off, null, 72.0f, 12.0f, "ImpostorChunk_", vis_3d, 10.0f, ToGArray(all_imp_custom));
+            _build_chunked_multimeshes(imp_holder, imp_mesh, ToGArray(all_imp_xforms), vis_impostor, 25.0f, GeometryInstance3D.ShadowCastingSetting.Off, null, TreeRenderCell, 12.0f, "ImpostorChunk_", vis_3d, 10.0f, ToGArray(all_imp_custom));
         }
         _collect_tree_chunks(trees_node);
         _update_tree_shadow_cull(new Vector3(_grass_center.X, 22.0f, _grass_center.Y));
@@ -5515,6 +5395,13 @@ public partial class TerrainScene : Node3D
                     float sxz = VFloat(t["scale_xz"]);
                     Vector3 pos = VVec3(t["position"]);
                     t["shape_idx"] = (base_shape_idx + (t_idx * 2));
+                    // Reuse the collider pass instead of building an 8k-entry
+                    // native dictionary on the first frame after growing.
+                    var cell = new Vector2I(Mathf.FloorToInt(pos.X / TreeBiteCell),
+                        Mathf.FloorToInt(pos.Z / TreeBiteCell));
+                    if (!_biteTrees.TryGetValue(cell, out var batch)) _biteTrees.Add(cell, batch = new());
+                    batch.Add(t_idx);
+                    _largestTrunk = Mathf.Max(_largestTrunk, .90f * sxz);
                     CylinderShape3D cyl_base = new CylinderShape3D();
                     cyl_base.Radius = (0.90f * sxz);
                     cyl_base.Height = (1.6f * sy);
@@ -5530,169 +5417,79 @@ public partial class TerrainScene : Node3D
         }
     }
 
-    public void _ensure_tree_eat_grid()
-    {
-        if (_tree_eat_grid_built)
-        {
-            return;
-        }
-        _tree_eat_grid_built = true;
-        _tree_eat_grid.Clear();
-        for (int i = 0; i < _cached_tree_data.Count; i++)
-        {
-            GDict t = _cached_tree_data[i];
-            Vector3 pos = VVec3(t["position"]);
-            Vector2I cell = new Vector2I((int)(floor((pos.X / 32.0f))), (int)(floor((pos.Z / 32.0f))));
-            if (!(_tree_eat_grid.ContainsKey(cell)))
-            {
-                _tree_eat_grid[cell] = new GArray();
-            }
-            (VArr(_tree_eat_grid[cell])).Add(i);
-        }
-    }
-
+    // A tree has two render instances, each in one known 72m cell. Do not scan
+    // every instanced tree on the island for either representation.
     public void _hide_tree_multimesh_instance(Vector3 tree_pos, int arch)
     {
-        Node trees_node = GetNodeOrNull("Trees");
-        if ((trees_node == null))
+        if (arch < 0 || arch >= TREE_NODE_NAMES.Count) return;
+        string cell = $"{Mathf.FloorToInt(tree_pos.X / TreeRenderCell)}_{Mathf.FloorToInt(tree_pos.Z / TreeRenderCell)}";
+        void Hide(string path)
         {
-            return;
-        }
-        if (((arch < 0) || (arch >= TREE_NODE_NAMES.Count)))
-        {
-            return;
-        }
-        Node type_node = trees_node.GetNodeOrNull(new NodePath(VStr(TREE_NODE_NAMES[arch])));
-        if ((type_node == null))
-        {
-            return;
-        }
-        Transform3D zero_xf = new Transform3D(Basis.Identity.Scaled(Vector3.Zero), new Vector3(0.0f, -9999.0f, 0.0f));
-        foreach (Node ch in type_node.GetChildren())
-        {
-            if (((ch is MultiMeshInstance3D) && ((MultiMeshInstance3D)ch).Name.ToString().StartsWith("Chunk_")))
+            var node = GetNodeOrNull<MultiMeshInstance3D>(path);
+            if (node?.Multimesh is not MultiMesh mesh) return;
+            Vector3 origin = node.Position;
+            for (int i = 0; i < mesh.InstanceCount; i++)
             {
-                MultiMeshInstance3D mmi = (((MultiMeshInstance3D)ch) as MultiMeshInstance3D);
-                MultiMesh mm = mmi.Multimesh;
-                if ((mm == null))
-                {
-                    continue;
-                }
-                for (int idx = 0; idx < mm.InstanceCount; idx++)
-                {
-                    Transform3D xf = mm.GetInstanceTransform(idx);
-                    Vector3 world_o = (mmi.Position + xf.Origin);
-                    if (((absf((world_o.X - tree_pos.X)) < 0.08f) && (absf((world_o.Z - tree_pos.Z)) < 0.08f)))
-                    {
-                        mm.SetInstanceTransform(idx, zero_xf);
-                        break;
-                    }
-                }
+                Vector3 delta = origin + mesh.GetInstanceTransform(i).Origin - tree_pos;
+                if (Mathf.Abs(delta.X) > .08f || Mathf.Abs(delta.Z) > .08f) continue;
+                mesh.SetInstanceTransform(i, new Transform3D(Basis.Identity.Scaled(Vector3.Zero),
+                    new Vector3(0, -9999f, 0)));
+                return;
             }
         }
-        Node imp_holder = trees_node.GetNodeOrNull("ImpostorForest");
-        if ((imp_holder != null))
-        {
-            foreach (Node ch in imp_holder.GetChildren())
-            {
-                if (((ch is MultiMeshInstance3D) && ((MultiMeshInstance3D)ch).Name.ToString().StartsWith("ImpostorChunk_")))
-                {
-                    MultiMeshInstance3D mmi = (((MultiMeshInstance3D)ch) as MultiMeshInstance3D);
-                    MultiMesh mm = mmi.Multimesh;
-                    if ((mm == null))
-                    {
-                        continue;
-                    }
-                    for (int idx = 0; idx < mm.InstanceCount; idx++)
-                    {
-                        Transform3D xf = mm.GetInstanceTransform(idx);
-                        Vector3 world_o = (mmi.Position + xf.Origin);
-                        if (((absf((world_o.X - tree_pos.X)) < 0.08f) && (absf((world_o.Z - tree_pos.Z)) < 0.08f)))
-                        {
-                            mm.SetInstanceTransform(idx, zero_xf);
-                            return;
-                        }
-                    }
-                }
-            }
-        }
+        Hide($"Trees/{VStr(TREE_NODE_NAMES[arch])}/Chunk_{cell}");
+        Hide($"Trees/ImpostorForest/ImpostorChunk_{cell}");
     }
 
     public int try_eat_nearby_trees(Node3D slime, Node props_sys)
     {
-        if (((slime == null) || !(is_instance_valid(slime))))
+        if (slime is not Slime s || s.slime_scale < 1.65f || s.dev_mode || s.is_dead ||
+            !s.motor.on_ground || s.pre_move_velocity.LengthSquared() < .01f ||
+            props_sys is not SlimeProps props || !_tree_trunk_body_rid.IsValid) return 0;
+        Vector3 foot = s.model.foot;
+        float reach = s.model.semi_a + _largestTrunk;
+        float volume = s.get_volume();
+        int eaten = 0;
+        for (int x = Mathf.FloorToInt((foot.X - reach) / TreeBiteCell);
+            x <= Mathf.FloorToInt((foot.X + reach) / TreeBiteCell); x++)
+        for (int z = Mathf.FloorToInt((foot.Z - reach) / TreeBiteCell);
+            z <= Mathf.FloorToInt((foot.Z + reach) / TreeBiteCell); z++)
         {
-            return 0;
-        }
-        float sl_scale = VFloat(slime.Get("slime_scale"));
-        if ((sl_scale < 1.65f))
-        {
-            return 0;
-        }
-        _ensure_tree_eat_grid();
-        Vector3 sp = slime.GlobalPosition;
-        float sl_vol = VFloat(slime.Call("get_volume"));
-        float sl_h = (2.55f * sl_scale);
-        float vis_r = ((2.0f * sl_scale) * 1.15f);
-        float reach = (vis_r + 1.4f);
-        Vector2I c0 = new Vector2I((int)(floor((sp.X / 32.0f))), (int)(floor((sp.Z / 32.0f))));
-        int span = ((int)(ceil((reach / 32.0f))) + 1);
-        int eaten_now = 0;
-        for (int dx = -span; dx < (span + 1); dx++)
-        {
-            for (int dz = -span; dz < (span + 1); dz++)
+            if (!_biteTrees.TryGetValue(new Vector2I(x, z), out var trees)) continue;
+            foreach (int index in trees)
             {
-                Variant bucket = DGet(_tree_eat_grid, new Vector2I((c0.X + dx), (c0.Y + dz)));
-                if ((bucket.VariantType == Variant.Type.Nil))
-                {
-                    continue;
-                }
-                foreach (Variant ti in (VArr(bucket)))
-                {
-                    GDict t = _cached_tree_data[VInt(ti)];
-                    if (DBool(t, "eaten", false))
-                    {
-                        continue;
-                    }
-                    Vector3 tpos = VVec3(t["position"]);
-                    if ((new Vector2((tpos.X - sp.X), (tpos.Z - sp.Z)).Length() > reach))
-                    {
-                        continue;
-                    }
-                    float sy = VFloat(t["scale_y"]);
-                    float sxz = VFloat(t["scale_xz"]);
-                    float tree_vol = (((14.0f * sxz) * sxz) * sy);
-                    if (((sl_vol < (tree_vol / 0.85f)) || (sl_h < (2.6f * sy))))
-                    {
-                        continue;
-                    }
-                    t["eaten"] = true;
-                    if ((VBool(_tree_trunk_body_rid.is_valid()) && t.ContainsKey("shape_idx")))
-                    {
-                        int sidx = VInt(t["shape_idx"]);
-                        PhysicsServer3D.BodySetShapeDisabled(_tree_trunk_body_rid, sidx, true);
-                        PhysicsServer3D.BodySetShapeDisabled(_tree_trunk_body_rid, (sidx + 1), true);
-                    }
-                    int arch = VInt(t["archetype"]);
-                    _hide_tree_multimesh_instance(tpos, arch);
-                    if (((props_sys != null) && props_sys.HasMethod("spawn_transient_eat_visual")))
-                    {
-                        props_sys.Call("spawn_transient_eat_visual", _get_tree_mesh(arch), t["transform"], slime);
-                    }
-                    if (((props_sys != null) && props_sys.HasMethod("record_external_eat")))
-                    {
-                        props_sys.Call("record_external_eat", 1);
-                    }
-                    if (slime.HasMethod("add_volume"))
-                    {
-                        slime.Call("add_volume", tree_vol);
-                    }
-                    eaten_now += 1;
-                }
+                GDict tree = _cached_tree_data[index];
+                if (DBool(tree, "eaten", false)) continue;
+                Vector3 root = VVec3(tree["position"]);
+                Vector3 toward = new(root.X - foot.X, 0f, root.Z - foot.Z);
+                float distance = toward.Length();
+                if (distance > reach || distance < .001f) continue;
+                toward /= distance;
+                if (toward.Dot(s.pre_move_velocity) < .08f) continue;
+                float sy = VFloat(tree["scale_y"]), sxz = VFloat(tree["scale_xz"]);
+                float mass = 14f * sxz * sxz * sy;
+                if (mass > volume * .85f || s.model.full_height < 2.6f * sy) continue;
+                float support = s.model.contact_radius(root.Y, root.Y + 1.6f * sy, out float y);
+                if (support <= .001f || distance > support + .90f * sxz) continue;
+                Vector3 bark = (root with { Y = y }) - toward * (.90f * sxz + .03f);
+                if (!s.motor.ContactVisible(bark)) continue;
+                int shape = VInt(tree["shape_idx"]);
+                int arch = VInt(tree["archetype"]);
+                tree["eaten"] = true;
+                TreeShadeRevision++;
+                PhysicsServer3D.BodySetShapeDisabled(_tree_trunk_body_rid, shape, true);
+                PhysicsServer3D.BodySetShapeDisabled(_tree_trunk_body_rid, shape + 1, true);
+                _hide_tree_multimesh_instance(root, arch);
+                props.spawn_transient_eat_visual(_get_tree_mesh(arch), VTransform3D(tree["transform"]), s);
+                props.record_external_eat();
+                s.Swallow(bark, mass / volume);
+                s.add_volume(mass);
+                eaten++;
             }
         }
-        return eaten_now;
+        return eaten;
     }
+
     public static readonly GArray ROCK_ASSET_PATHS = new GArray { "res://assets/nature/Rock_Medium_1.gltf", "res://assets/nature/Rock_Medium_2.gltf" };
     public List<Mesh> _cached_rock_meshes = new List<Mesh>();
     public List<ConvexPolygonShape3D> _cached_rock_convex_shapes = new List<ConvexPolygonShape3D>();
@@ -5783,7 +5580,7 @@ public partial class TerrainScene : Node3D
         string rcache_path = "";
         if (!(Engine.IsEditorHint()))
         {
-            rcache_sig = FormatArgs("rk_v1|%d|%d|%d|%.1f|%s|%s", terrain_seed, rock_seed, target_count, rock_spawn_radius, str(enable_cave), str(_webwood_layout));
+            rcache_sig = FormatArgs("rk_v2|%d|%d|%d|%.1f|%s|%s", terrain_seed, rock_seed, target_count, rock_spawn_radius, str(enable_cave), str(_webwood_layout));
             rcache_path = Format("user://cache/rocks_%s.dat", rcache_sig.Md5Text().Left(12));
             if (FileAccess.FileExists(rcache_path))
             {
@@ -5853,7 +5650,7 @@ public partial class TerrainScene : Node3D
             {
                 continue;
             }
-            if (WorldLandmarks.is_in_landmark_exclusion(x, z, false))
+            if (WorldLandmarks.is_in_landmark_exclusion(x, z, false, _scatterWebwoodCenter))
             {
                 continue;
             }
@@ -5962,7 +5759,7 @@ public partial class TerrainScene : Node3D
             {
                 continue;
             }
-            if (WorldLandmarks.is_in_landmark_exclusion(x, z, false))
+            if (WorldLandmarks.is_in_landmark_exclusion(x, z, false, _scatterWebwoodCenter))
             {
                 continue;
             }
@@ -6066,7 +5863,7 @@ public partial class TerrainScene : Node3D
                 }
                 float x = (cell_w.X + high_rock_rng.RandfRange((-r_cell * 0.42f), (r_cell * 0.42f)));
                 float z = (cell_w.Y + high_rock_rng.RandfRange((-r_cell * 0.42f), (r_cell * 0.42f)));
-                if (WorldLandmarks.is_in_landmark_exclusion(x, z, false))
+                if (WorldLandmarks.is_in_landmark_exclusion(x, z, false, _scatterWebwoodCenter))
                 {
                     continue;
                 }
@@ -6388,7 +6185,7 @@ public partial class TerrainScene : Node3D
             {
                 continue;
             }
-            if (WorldLandmarks.is_in_landmark_exclusion(x, z, false))
+            if (WorldLandmarks.is_in_landmark_exclusion(x, z, false, _scatterWebwoodCenter))
             {
                 continue;
             }
@@ -6501,7 +6298,7 @@ public partial class TerrainScene : Node3D
             {
                 continue;
             }
-            if (WorldLandmarks.is_in_landmark_exclusion(x, z, false))
+            if (WorldLandmarks.is_in_landmark_exclusion(x, z, false, _scatterWebwoodCenter))
             {
                 continue;
             }
