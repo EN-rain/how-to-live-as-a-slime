@@ -423,6 +423,7 @@ public partial class Slime : Node3D
         motor.velocity = Vector3.Zero;
         motor.vertical_vel = 0.0f;
         motor.impact_speed = 0.0f;
+        motor.strongest_impact_normal = Vector3.Zero;
         motor.last_sweep_fraction = 1.0f;
         motor.contact_normals.Clear();
         motor.contact_bodies.Clear();
@@ -430,6 +431,7 @@ public partial class Slime : Node3D
         motor.ground_body = null;
         motor.support_y = tuning.floor_y;
         _shader_param_cache.Clear();
+        ResetContactFeedback();
         _reset_array_uniforms();
         set_shader_param(SN_REF_RADIUS, tuning.reference_radius);
         set_shader_param(SN_SPLIT_AMT, 0.0f);
@@ -464,6 +466,7 @@ public partial class Slime : Node3D
 
     public override void _Ready()
     {
+        PhysicsInterpolationMode = PhysicsInterpolationModeEnum.Off;
         if (role == Role.PLAYER && !IsInGroup("player_slime"))
         {
             AddToGroup("player_slime");
@@ -1149,6 +1152,7 @@ public partial class Slime : Node3D
         Vector3 visual_foot = (interp_pos - new Vector3(0.0f, foot_offset, 0.0f));
         body.GlobalPosition = (visual_foot + (_visual_up * foot_offset));
         body.Basis = new Basis(rot_q).Orthonormalized().Scaled((Vector3.One * ((s / maxf(slime_scale, 1e-4f)))));
+        RenderContactFeedback((float)f);
         if ((((props != null) && !(_is_sleeping)) && !((_solid_dent_props.Count == 0))))
         {
             props._update_solid_uniforms_visual(this);
@@ -1661,10 +1665,7 @@ public partial class Slime : Node3D
         }
         if ((new_scale > (slime_scale + 1e-6f)))
         {
-            float new_core_r = ((model.rest_max_radius * new_scale) * model.min_squeeze());
-            Vector3 new_sweep_orig = (model.foot + new Vector3(0.0f, (new_core_r + 0.04f), 0.0f));
-            Vector3 new_center = (model.foot + new Vector3(0.0f, (model.rest_half_height * new_scale), 0.0f));
-            if ((!(motor.core_sphere_clear(new_sweep_orig, new_core_r)) || !(motor.core_sphere_clear(new_center, new_core_r))))
+            if (!motor.core_span_clear(model.foot, new_scale))
             {
                 expansion_blocked = "growth blocked by geometry";
                 return;
@@ -2054,9 +2055,7 @@ public partial class Slime : Node3D
                 float dy = (motor.velocity.Y * dt);
                 if ((absf(dy) > 1e-6f))
                 {
-                    motor._sync_foot();
-                    GArray fr_v = motor._cast(model.foot, new Vector3(0.0f, dy, 0.0f), true, null, LAYER_SOLID);
-                    float safe_v = ((VFloat(fr_v[1]) >= 0.999999f) ? 1.0f : clampf(VFloat(fr_v[0]), 0.0f, 1.0f));
+                    float safe_v = motor._sweep_vertical(dy);
                     GlobalPosition = GlobalPosition with { Y = GlobalPosition.Y + ((dy * safe_v)) };
                 }
                 motor.vertical_vel = 0.0f;
@@ -2372,7 +2371,7 @@ public partial class Slime : Node3D
             diff = atan2(sin(diff), cos(diff));
             _facing_yaw += (diff * ((1.0f - exp((-tuning.facing_response * dt)))));
         }
-        float blink = ((fmod(_time, tuning.blink_period) > tuning.blink_start) ? tuning.blink_closed_amount : 1.0f);
+        ObserveSideImpact(dt);
         if ((_mat != null))
         {
             float air_crawl_mult = (((!(motor.on_ground) && !(motor.in_water))) ? 0.15f : 1.0f);
@@ -2387,7 +2386,6 @@ public partial class Slime : Node3D
             set_shader_param(SN_SPREAD, spread_x);
             set_shader_param(SN_RIPPLE_INTENSITY, (((((tuning.ripple_base + (tuning.ripple_per_speed * speed01)) + (liquid_amt * 0.15f)) + (press_amt * 0.28f)) + (absf(splat_x) * 0.35f)) + charge_tremble));
             set_shader_param(SN_FACING, _facing_yaw);
-            set_shader_param(SN_BLINK, blink);
             set_shader_param(SN_LIQUID, liquid_amt);
             set_shader_param(SN_LIQUID_HEIGHT, height_ratio);
             set_shader_param(SN_LIQUID_SPREAD, model.spread);
@@ -2751,8 +2749,10 @@ public partial class Slime : Node3D
         motor.move_vertical(dt, 0.02f);
         _apply_transform();
         _sync_proxy();
-        bool close = (dist < (0.6f * maxf((merge_target.model.rest_max_radius * merge_target.slime_scale), 0.2f)));
-        if ((close && !(_has_merged)))
+        merge_target.motor._sync_foot();
+        float mergeReach = 0.6f * maxf(merge_target.model.rest_max_radius * merge_target.slime_scale, 0.2f);
+        bool close = model.foot.DistanceSquaredTo(merge_target.model.foot) < mergeReach * mergeReach;
+        if (close && !_has_merged && merge_target._merge_path_clear(this))
         {
             _has_merged = true;
             merge_target.add_volume(get_volume());
@@ -3046,10 +3046,8 @@ public partial class Slime : Node3D
 
     public bool _merge_path_clear(Slime other)
     {
-        Vector3 from = (other.motor.core_sweep_origin() + new Vector3(0.0f, 0.18f, 0.0f));
-        Vector3 to = (motor.core_sweep_origin() + new Vector3(0.0f, 0.18f, 0.0f));
-        GArray fr = other.motor.cast_core_sphere(from, (to - from));
-        return ((VFloat(fr[1]) >= 0.95f) || (from.DistanceTo(to) <= 5.0f));
+        motor._sync_foot();
+        return other.motor.core_path_clear(model.foot);
     }
 
     public void _clamp_arena()

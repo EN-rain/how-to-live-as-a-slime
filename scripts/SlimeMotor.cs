@@ -14,7 +14,9 @@ public partial class SlimeMotor : RefCounted
     public const int LAYER_TERRAIN = 1;
     public const int LAYER_SLIMES = 2;
     public const int LAYER_OBSTACLES = 4;
-    public static readonly int LAYER_SOLID = ((LAYER_TERRAIN | LAYER_OBSTACLES) | LAYER_SLIMES);
+    public const int LAYER_WORLD = LAYER_TERRAIN | LAYER_OBSTACLES;
+    public const int LAYER_SOLID = LAYER_WORLD | LAYER_SLIMES;
+    private int MotionMask => tuning.use_analytic_slime_collision ? LAYER_WORLD : LAYER_SOLID;
     public const int PROBE_STEPS = 2;
     public const int MAX_PROBE_STEPS = 12;
     public const int MAX_MOVE_SUBSTEPS = 6;
@@ -46,7 +48,14 @@ public partial class SlimeMotor : RefCounted
     public float last_sweep_fraction = 1.0f;
     public List<Vector3> contact_normals = new List<Vector3>();
     public List<GodotObject> contact_bodies = new List<GodotObject>();
+    private readonly List<Vector3> _bodyContactNormals = new();
+    private readonly List<Vector3> _slidePlanes = new(4);
+    private CapsuleShape3D _motionCore;
+    private float _motionCoreRadius = -1.0f;
+    private float _motionCoreHeight = -1.0f;
+    private const float CoreFloorInset = 0.02f;
     public float impact_speed = 0.0f;
+    public Vector3 strongest_impact_normal = Vector3.Zero;
     public ConvexPolygonShape3D _probe_shape;
     public ConvexPolygonShape3D _adhoc_shape;
     public PhysicsShapeQueryParameters3D _query_params_excluded;
@@ -91,6 +100,8 @@ public partial class SlimeMotor : RefCounted
         _query_params_unexcluded.Exclude = new Godot.Collections.Array<Rid>();
         _deep_ray_query = new PhysicsRayQueryParameters3D();
         _core_sphere_shape = new SphereShape3D();
+        _motionCore = new CapsuleShape3D();
+        _motionCoreRadius = _motionCoreHeight = -1.0f;
     }
     public SphereShape3D _core_sphere_shape;
 
@@ -107,32 +118,22 @@ public partial class SlimeMotor : RefCounted
 
     public bool core_sphere_clear(Vector3 at_center, float radius = -1.0f)
     {
-        PhysicsShapeQueryParameters3D q = _query(at_center, core_sphere_shape(radius), true, LAYER_OBSTACLES);
-        q.Transform = new Transform3D(Basis.Identity, at_center);
-        debug_intersect_count += 1;
-        return (_space().IntersectShape(q, 1).Count == 0);
+        var sphere = core_sphere_shape(radius);
+        debug_intersect_count++;
+        var hit = _space().IntersectShape(_query(at_center, sphere, true, LAYER_WORLD), 1);
+        return hit.Count == 0;
     }
 
     public GArray cast_core_sphere(Vector3 from_center, Vector3 motion, float radius = -1.0f)
     {
-        debug_cast_count += 1;
-        SphereShape3D shape = core_sphere_shape(radius);
-        PhysicsShapeQueryParameters3D q = _query_params_excluded;
-        q.Shape = shape;
-        q.Transform = new Transform3D(Basis.Identity, from_center);
-        q.Motion = motion;
-        q.CollisionMask = (uint)(LAYER_OBSTACLES);
-        return ToGArray(_space().CastMotion(q));
+        return _cast(from_center, motion, true, core_sphere_shape(radius), LAYER_WORLD);
     }
 
     public bool core_can_pass_ahead(Vector3 fwd)
     {
         _sync_foot();
-        float r_outer = ((model.rest_max_radius * model.scale) * model.spread);
-        float probe_dist = (r_outer + 0.45f);
-        ConvexPolygonShape3D core = model.core_shape(1);
-        GArray fr = _cast(model.foot, (fwd * probe_dist), true, core, LAYER_OBSTACLES);
-        return (VFloat(fr[1]) >= 0.99f);
+        float distance = model.rest_max_radius * model.scale * model.spread + 0.45f;
+        return core_path_clear(model.foot + fwd * distance);
     }
 
     public void set_exclude(List<Rid> rids)
@@ -144,7 +145,10 @@ public partial class SlimeMotor : RefCounted
         _exclude = rids;
         if ((_query_params_excluded != null))
         {
-            _query_params_excluded.Exclude = ToGodotTypedArray(_exclude);
+            var exclusions = ToGodotTypedArray(_exclude);
+            _query_params_excluded.Exclude = exclusions;
+            if (_deep_ray_query != null)
+                _deep_ray_query.Exclude = exclusions;
         }
     }
 
@@ -176,10 +180,51 @@ public partial class SlimeMotor : RefCounted
 
     public Vector3 core_sweep_origin()
     {
-        return (model.foot + new Vector3(0.0f, (model.core_sphere_radius() + 0.02f), 0.0f));
+        return model.foot + Vector3.Up * (model.core_sphere_radius() + CoreFloorInset);
     }
 
-    public PhysicsShapeQueryParameters3D _query(Vector3 at_foot, Shape3D probe = null, bool use_exclude = true, int mask = default)
+    private CapsuleShape3D CoreSpan(Vector3 foot, float scale, out Vector3 center)
+    {
+        // A capsule is the union of the lower/center sphere probes and the
+        // segment joining them. No visual deformation or core width changes.
+        float r = maxf(model.rest_max_radius * scale * model.spread * model.min_squeeze(), 0.05f);
+        float lower = r + CoreFloorInset;
+        float upper = maxf(lower, model.rest_half_height * scale);
+        float height = (upper - lower) + 2.0f * r;
+        if (r != _motionCoreRadius || height != _motionCoreHeight)
+        {
+            _motionCore.Height = height;
+            _motionCore.Radius = r;
+            _motionCoreRadius = r;
+            _motionCoreHeight = height;
+        }
+        center = foot + Vector3.Up * ((lower + upper) * 0.5f);
+        return _motionCore;
+    }
+
+    public bool core_span_clear(Vector3 foot, float scale, int mask = LAYER_WORLD)
+    {
+        var core = CoreSpan(foot, scale, out Vector3 center);
+        debug_intersect_count++;
+        var hit = _space().IntersectShape(_query(center, core, true, mask), 1);
+        return hit.Count == 0;
+    }
+
+    public bool core_path_clear(Vector3 destinationFoot)
+    {
+        _sync_foot();
+        if (!destinationFoot.IsFinite() || !core_span_clear(model.foot, model.scale))
+            return false;
+        var core = CoreSpan(model.foot, model.scale, out Vector3 center);
+        Vector3 motion = destinationFoot - model.foot;
+        if (Sweep(center, motion, core, LAYER_WORLD).Hit)
+            return false;
+        // CastMotion ignores shapes already touching the start. Confirm that
+        // the destination itself isn't penetrating one of those shapes.
+        return core_span_clear(destinationFoot, model.scale);
+    }
+
+    public PhysicsShapeQueryParameters3D _query(Vector3 at_foot, Shape3D probe = null, bool use_exclude = true, int mask = LAYER_SOLID)
     {
         PhysicsShapeQueryParameters3D q = (use_exclude ? _query_params_excluded : _query_params_unexcluded);
         q.Shape = ((probe != null) ? probe : model.shape);
@@ -193,380 +238,321 @@ public partial class SlimeMotor : RefCounted
     {
         _sync_foot();
         PhysicsDirectSpaceState3D space = _space();
-        float core_r = model.core_sphere_radius();
-        SphereShape3D sphere = core_sphere_shape(core_r);
-        float max_step = maxf((core_r * 0.65f), 0.12f);
-        for (int _i = 0; _i < tuning.recovery_iterations; _i++)
+        float maxStep = maxf(model.core_sphere_radius() * 0.65f, 0.12f);
+        for (int i = 0; i < tuning.recovery_iterations; i++)
         {
-            List<Vector3> origins = new List<Vector3> { core_sweep_origin(), model.core_sphere_center() };
+            var core = CoreSpan(model.foot, model.scale, out Vector3 center);
+            var query = _query(center, core, true, LAYER_WORLD);
+            debug_intersect_count++;
+            var overlaps = space.IntersectShape(query, 1);
+            if (overlaps.Count == 0)
+                return;
+
             Vector3 escape = Vector3.Zero;
-            float max_depth = 0.0f;
-            bool grounded_floor = ((support_y > (tuning.floor_y + 0.5f)) && (model.foot.Y <= ((support_y + (model.core_sphere_radius() * 2.0f)) + 0.35f)));
-            foreach (Vector3 orig in origins)
+            bool nearSupport = support_y > tuning.floor_y + 0.5f &&
+                model.foot.Y >= support_y - 0.03f &&
+                model.foot.Y <= support_y + model.core_sphere_radius() * 2.0f + 0.35f;
+            debug_intersect_count++;
+            var pairs = space.CollideShape(query, 16);
+            if (pairs.Count >= 2)
             {
-                PhysicsShapeQueryParameters3D q = _query(orig, sphere, true, LAYER_OBSTACLES);
-                debug_intersect_count += 1;
-                if ((space.IntersectShape(q, 1).Count == 0))
+                for (int j = 0; j + 1 < pairs.Count; j += 2)
                 {
-                    continue;
-                }
-                debug_intersect_count += 1;
-                Godot.Collections.Array<Vector3> pairs = space.CollideShape(q, 16);
-                if ((pairs.Count >= 2))
-                {
-                    int pair_count = (pairs.Count / 2);
-                    for (int pi = 0; pi < pair_count; pi++)
-                    {
-                        Vector3 pt_self = pairs[(pi * 2)];
-                        Vector3 pt_world = pairs[((pi * 2) + 1)];
-                        Vector3 d = (pt_world - pt_self);
-                        float depth = d.Length();
-                        if ((depth < 0.00002f))
-                        {
-                            continue;
-                        }
-                        Vector3 n = (d / depth);
-                        if (((absf(n.Y) < 0.72f) || ((grounded_floor && (n.Y < -0.15f)))))
-                        {
-                            Vector3 nh = new Vector3(n.X, 0.0f, n.Z);
-                            if ((nh.LengthSquared() < 1e-6f))
-                            {
-                                continue;
-                            }
-                            n = nh.Normalized();
-                            depth = maxf(new Vector2(d.X, d.Z).Length(), (depth * 0.7f));
-                        }
-                        max_depth = maxf(max_depth, depth);
-                        float rem = ((depth + 0.0015f) - escape.Dot(n));
-                        if ((rem > 0.0f))
-                        {
-                            escape += (n * rem);
-                        }
-                    }
-                }
-                else
-                {
-                    debug_rest_count += 1;
-                    GDict rest = space.GetRestInfo(q);
-                    if (!((rest.Count == 0)))
-                    {
-                        Vector3 rn = VVec3(rest["normal"]);
-                        if ((rn.LengthSquared() >= 1e-6f))
-                        {
-                            rn = rn.Normalized();
-                            if (((absf(rn.Y) < 0.72f) || ((grounded_floor && (rn.Y < -0.15f)))))
-                            {
-                                rn = new Vector3(rn.X, 0.0f, rn.Z);
-                            }
-                            if ((rn.LengthSquared() >= 1e-6f))
-                            {
-                                rn = rn.Normalized();
-                                float fallback_d = (tuning.skin + 0.005f);
-                                max_depth = maxf(max_depth, fallback_d);
-                                float rem_r = (fallback_d - escape.Dot(rn));
-                                if ((rem_r > 0.0f))
-                                {
-                                    escape += (rn * rem_r);
-                                }
-                            }
-                        }
-                    }
+                    Vector3 correction = pairs[j + 1] - pairs[j];
+                    float depth = correction.Length();
+                    if (depth > 0.00002f)
+                        AddOverlapPlane(ref escape, correction / depth, depth + 0.0015f, nearSupport);
                 }
             }
-            if (((max_depth < 0.00002f) || (escape.LengthSquared() < 1e-11f)))
+            else
             {
+                debug_rest_count++;
+                using var rest = space.GetRestInfo(query);
+                if (rest.Count > 0)
+                    AddOverlapPlane(ref escape, VVec3(rest["normal"]).Normalized(), tuning.skin + 0.005f, nearSupport);
+            }
+            if (nearSupport && escape.Y < 0.0f)
+            {
+                float minFoot = support_y + tuning.skin * 0.5f;
+                escape.Y = minf(0.0f, maxf(escape.Y, minFoot - model.foot.Y));
+            }
+            if (escape.LengthSquared() < 1e-9f)
+                // A pin between two bodies can have no single separating direction.
                 return;
-            }
-            float step_len = escape.Length();
-            if ((step_len > max_step))
-            {
-                escape *= (max_step / step_len);
-            }
-            if ((grounded_floor && (escape.Y < 0.0f)))
-            {
-                float min_foot = (support_y + (tuning.skin * 0.5f));
-                if (((model.foot.Y + escape.Y) < min_foot))
-                {
-                    escape.Y = maxf(escape.Y, (min_foot - model.foot.Y));
-                    if ((escape.Y > 0.0f))
-                    {
-                        escape.Y = 0.0f;
-                    }
-                }
-            }
-            if ((escape.LengthSquared() < 1e-9f))
-            {
-                return;
-            }
+
+            escape = escape.LimitLength(maxStep);
             owner_node.GlobalPosition += escape;
-            Vector3 esc_dir = escape.Normalized();
-            float into = velocity.Dot(esc_dir);
-            if ((into < 0.0f))
-            {
-                velocity = velocity.Slide(esc_dir);
-            }
+            Vector3 direction = escape.Normalized();
+            if (velocity.Dot(direction) < 0.0f)
+                velocity = velocity.Slide(direction);
+            if (vertical_vel * direction.Y < 0.0f && absf(direction.Y) >= 0.5f)
+                vertical_vel = 0.0f;
             _sync_foot();
         }
     }
 
+    private static void AddOverlapPlane(ref Vector3 escape, Vector3 normal, float depth, bool nearSupport)
+    {
+        if (nearSupport && normal.Y < -0.15f)
+        {
+            // A grounded slime may slide sideways out from underneath a lip,
+            // but must never be depenetrated down through its supporting floor.
+            normal.Y = 0.0f;
+            if (normal.LengthSquared() < 1e-8f)
+                return;
+            normal = normal.Normalized();
+        }
+        float needed = depth - escape.Dot(normal);
+        if (needed > 0.0f)
+            escape += normal * needed;
+    }
+
     public void clamp_to_arena(Vector3 center, float radius)
     {
-        Vector2 flat = new Vector2((owner_node.GlobalPosition.X - center.X), (owner_node.GlobalPosition.Z - center.Z));
-        float dist = flat.Length();
-        if ((dist <= radius))
-        {
+        Vector3 fromCenter = owner_node.GlobalPosition - center;
+        fromCenter.Y = 0.0f;
+        float distance = fromCenter.Length();
+        if (distance <= radius)
             return;
-        }
+
         _sync_foot();
-        Vector3 inward = ((new Vector3(-flat.X, 0.0f, -flat.Y) / maxf(dist, 1e-4f)) * ((dist - radius)));
-        GArray fr = _cast(model.foot, inward);
-        float safe = VFloat(fr[0]);
-        float @unsafe = VFloat(fr[1]);
-        if ((@unsafe >= 0.999999f))
-        {
-            safe = 1.0f;
-        }
-        owner_node.GlobalPosition += (inward * clampf(safe, 0.0f, 1.0f));
+        Vector3 inward = -fromCenter / distance * (distance - radius);
+        var core = CoreSpan(model.foot, model.scale, out Vector3 origin);
+        owner_node.GlobalPosition += inward * Sweep(origin, inward, core, MotionMask).Safe;
         _sync_foot();
     }
 
-    public GArray _cast(Vector3 from_foot, Vector3 motion, bool use_exclude = true, Shape3D probe = null, int mask = default)
+    private readonly record struct SweepResult(float Safe, float Unsafe)
     {
-        debug_cast_count += 1;
-        PhysicsShapeQueryParameters3D q = _query(from_foot, probe, use_exclude, mask);
-        q.Motion = motion;
-        return ToGArray(_space().CastMotion(q));
+        // A hit can have an unsafe fraction of exactly 1 at the endpoint.
+        public bool Hit => Safe < 1.0f || Unsafe < 1.0f;
+    }
+
+    private SweepResult Sweep(Vector3 from, Vector3 motion, Shape3D probe, int mask, bool exclude = true)
+    {
+        if (!motion.IsFinite())
+            return new SweepResult(0.0f, 0.0f);
+        if (motion.LengthSquared() <= 1e-14f)
+            return new SweepResult(1.0f, 1.0f);
+
+        debug_cast_count++;
+        var query = _query(from, probe, exclude, mask);
+        query.Motion = motion;
+        var fractions = _space().CastMotion(query);
+        if (fractions.Length != 2)
+            return new SweepResult(0.0f, 0.0f);
+        float safe = clampf(fractions[0], 0.0f, 1.0f);
+        float unsafeFraction = clampf(fractions[1], 0.0f, 1.0f);
+        if (safe < 1.0f || unsafeFraction < 1.0f)
+        {
+            // The reported boundary can still touch within backend tolerance.
+            // Leave a tiny world-space gap so the next sweep doesn't begin in
+            // contact and silently ignore the same thin wall.
+            safe = maxf(0.0f, safe - 0.004f / motion.Length());
+        }
+        return new SweepResult(safe, unsafeFraction);
+    }
+
+    public GArray _cast(Vector3 from_foot, Vector3 motion, bool use_exclude = true, Shape3D probe = null, int mask = LAYER_SOLID)
+    {
+        var hit = Sweep(from_foot, motion, probe, mask, use_exclude);
+        return new GArray { hit.Safe, hit.Unsafe };
     }
 
     public GDict _contact_rest(Vector3 at_foot, Shape3D probe = null)
     {
-        debug_rest_count += 1;
-        return _space().GetRestInfo(_query(at_foot, probe));
+        debug_rest_count++;
+        return _space().GetRestInfo(_query(at_foot, probe, true, MotionMask));
     }
+
+    private static GodotObject ColliderFromRest(GDict rest)
+    {
+        // GetRestInfo exposes an instance ID, not IntersectRay's collider object.
+        long id = VLong(DGet(rest, "collider_id"));
+        return id > 0 ? GodotObject.InstanceFromId((ulong)id) : null;
+    }
+
+    public bool has_contact_body(GodotObject body) => contact_bodies.Contains(body);
+
+    public Vector3 contact_normal_for_body(int index) => index >= 0 && index < _bodyContactNormals.Count
+        ? _bodyContactNormals[index] : Vector3.Zero;
 
     public void move_horizontal(Vector3 motion)
     {
         contact_normals.Clear();
         contact_bodies.Clear();
+        _bodyContactNormals.Clear();
         impact_speed = 0.0f;
+        strongest_impact_normal = Vector3.Zero;
         last_sweep_fraction = 1.0f;
+        motion.Y = 0.0f;
+        if (!motion.IsFinite() || motion.LengthSquared() < 1e-10f)
+            return;
+
         _sync_foot();
-        SphereShape3D sphere = core_sphere_shape();
-        float max_step = maxf(((model.rest_max_radius * model.scale) * tuning.max_step_fraction), 0.12f);
-        int steps = clampi((int)(ceil((motion.Length() / maxf(max_step, 1e-3f)))), 1, MAX_MOVE_SUBSTEPS);
-        Vector3 chunk = (motion / (float)(steps));
-        PhysicsDirectSpaceState3D space = _space();
-        for (int _s = 0; _s < steps; _s++)
+        int mask = MotionMask;
+        var core = CoreSpan(model.foot, model.scale, out Vector3 origin);
+        Vector3 coreOffset = origin - model.foot;
+        float maxStep = maxf(model.rest_max_radius * model.scale * tuning.max_step_fraction, 0.12f);
+        int steps = clampi((int)ceil(motion.Length() / maxStep), 1, tuning.max_move_substeps);
+        Vector3 chunk = motion / steps;
+        var planes = _slidePlanes;
+        for (int step = 0; step < steps; step++)
         {
-            if ((chunk.LengthSquared() < 1e-10f))
+            planes.Clear();
+            Vector3 remaining = chunk;
+            for (int i = 0; i < tuning.slide_iterations && remaining.LengthSquared() > 1e-10f; i++)
             {
-                break;
-            }
-            int stalled = 0;
-            Vector3 slid = chunk;
-            List<Vector3> active_planes = new List<Vector3>();
-            for (int _i = 0; _i < tuning.slide_iterations; _i++)
-            {
-                if ((slid.LengthSquared() < 1e-10f))
-                {
-                    break;
-                }
-                Vector3 center_pos = model.core_sphere_center();
-                Vector3 base_pos = core_sweep_origin();
-                GArray fr_center = _cast(center_pos, slid, true, sphere);
-                GArray fr_base = _cast(base_pos, slid, true, sphere);
-                bool use_center = (VFloat(fr_center[1]) <= VFloat(fr_base[1]));
-                Vector3 hit_origin = (use_center ? center_pos : base_pos);
-                GArray fr = (use_center ? fr_center : fr_base);
-                float safe = VFloat(fr[0]);
-                float @unsafe = VFloat(fr[1]);
-                if ((@unsafe >= 0.999999f))
-                {
-                    owner_node.GlobalPosition += slid;
-                    _sync_foot();
-                    last_sweep_fraction = minf(last_sweep_fraction, safe);
-                    break;
-                }
-                owner_node.GlobalPosition += (slid * safe);
+                Vector3 start = model.foot + coreOffset;
+                var hit = Sweep(start, remaining, core, mask);
+                owner_node.GlobalPosition += remaining * hit.Safe;
                 _sync_foot();
-                last_sweep_fraction = minf(last_sweep_fraction, safe);
-                if ((safe <= 1e-5f))
+                if (!hit.Hit)
+                    break;
+
+                Vector3 untraveled = remaining * (1.0f - hit.Safe);
+                Vector3 probe = ImpactProbe(start, remaining, hit);
+                using var rest = _contact_rest(probe, core);
+                Vector3 normal = rest.Count > 0 ? VVec3(rest["normal"]).Normalized() : Vector3.Zero;
+                if (normal.LengthSquared() < 1e-6f)
                 {
-                    stalled += 1;
-                    if (((stalled >= 2) && (active_planes.Count >= 1)))
-                    {
-                        break;
-                    }
+                    debug_intersect_count++;
+                    var contacts = _space().CollideShape(_query(probe, core, true, mask), 8);
+                    for (int j = 0; j + 1 < contacts.Count; j += 2)
+                        normal += (contacts[j + 1] - contacts[j]).Normalized();
+                    normal = normal.Normalized();
                 }
-                else
-                {
-                    stalled = 0;
-                }
-                Vector3 hit_now = (use_center ? model.core_sphere_center() : core_sweep_origin());
-                Vector3 probe_pos = ((((safe <= 1e-5f) && (@unsafe <= 1e-5f))) ? hit_origin : ((hit_origin + (slid * @unsafe))));
-                GDict rest = _contact_rest(probe_pos, sphere);
-                if ((rest.Count == 0))
-                {
-                    rest = _contact_rest(hit_now, sphere);
-                }
-                Vector3 n = Vector3.Zero;
-                GodotObject hit_collider = null;
-                if (!((rest.Count == 0)))
-                {
-                    n = VVec3(rest["normal"]);
-                    hit_collider = VObj<GodotObject>(DGet(rest, "collider"));
-                }
-                else
-                {
-                    debug_intersect_count += 1;
-                    Godot.Collections.Array<Vector3> pairs = space.CollideShape(_query(probe_pos, sphere, true, LAYER_SOLID), 8);
-                    if ((pairs.Count >= 2))
-                    {
-                        Vector3 sum_n = Vector3.Zero;
-                        for (int pi = 0; pi < ((pairs.Count / 2)); pi++)
-                        {
-                            Vector3 d = (pairs[((pi * 2) + 1)] - pairs[(pi * 2)]);
-                            if ((d.LengthSquared() > 1e-10f))
-                            {
-                                sum_n += d.Normalized();
-                            }
-                        }
-                        n = sum_n;
-                    }
-                }
-                Vector3 full_n = ((n.LengthSquared() >= 1e-6f) ? n.Normalized() : Vector3.Zero);
-                if ((!(use_center) && (full_n.Y >= 0.48f)))
-                {
-                    Vector3 rem_horiz = (slid * maxf((1.0f - safe), 0.0f));
-                    float rem_len = rem_horiz.Length();
-                    if ((rem_len > 1e-5f))
-                    {
-                        float horiz_n_len = new Vector2(full_n.X, full_n.Z).Length();
-                        float slope_rise = ((rem_len * ((horiz_n_len / maxf(full_n.Y, 0.25f)))) + 0.03f);
-                        float max_climb = maxf((lerpf(tuning.climb_reach, tuning.liquid_climb_reach, model.liquid) * model.scale), 0.22f);
-                        float step_up = clampf(slope_rise, 0.04f, max_climb);
-                        if ((ceiling_clearance_up(step_up, sphere) >= (step_up - 1e-4f)))
-                        {
-                            GArray fr_up = _cast((core_sweep_origin() + new Vector3(0.0f, step_up, 0.0f)), rem_horiz, true, sphere);
-                            float up_safe = VFloat(fr_up[0]);
-                            float up_unsafe = VFloat(fr_up[1]);
-                            if ((up_unsafe >= 0.999999f))
-                            {
-                                owner_node.GlobalPosition += (new Vector3(0.0f, step_up, 0.0f) + rem_horiz);
-                                _sync_foot();
-                                last_sweep_fraction = 1.0f;
-                                break;
-                            }
-                            else if ((up_safe > 1e-4f))
-                            {
-                                owner_node.GlobalPosition += (new Vector3(0.0f, step_up, 0.0f) + (rem_horiz * up_safe));
-                                _sync_foot();
-                                slid = (rem_horiz * ((1.0f - up_safe)));
-                                continue;
-                            }
-                        }
-                    }
-                }
-                n = new Vector3(n.X, 0.0f, n.Z);
-                if ((n.LengthSquared() < 1e-6f))
+
+                if (on_ground && !in_water && TryStep(core, coreOffset, untraveled, normal, mask))
                 {
                     break;
                 }
-                n = n.Normalized();
-                if (!(contact_normals.Contains(n)))
+
+                last_sweep_fraction = minf(last_sweep_fraction, hit.Safe);
+                normal.Y = 0.0f;
+                if (normal.LengthSquared() < 1e-6f)
+                    break;
+                normal = normal.Normalized();
+                if (!contact_normals.Contains(normal))
+                    contact_normals.Add(normal);
+                GodotObject collider = ColliderFromRest(rest);
+                if (collider != null && !contact_bodies.Contains(collider))
                 {
-                    contact_normals.Add(n);
+                    contact_bodies.Add(collider);
+                    _bodyContactNormals.Add(normal);
                 }
-                if (((hit_collider != null) && !(contact_bodies.Contains(hit_collider))))
+
+                float into = velocity.Dot(normal);
+                if (into < 0.0f)
                 {
-                    contact_bodies.Add(hit_collider);
-                }
-                float into = velocity.Dot(n);
-                if ((into < 0.0f))
-                {
-                    impact_speed = maxf(impact_speed, -into);
-                    velocity = velocity.Slide(n);
-                }
-                bool has_plane = false;
-                foreach (Vector3 p in active_planes)
-                {
-                    if ((p.Dot(n) > 0.998f))
+                    if (-into > impact_speed)
                     {
-                        has_plane = true;
+                        impact_speed = -into;
+                        strongest_impact_normal = normal;
+                    }
+                    velocity = velocity.Slide(normal);
+                }
+                bool newPlane = true;
+                foreach (Vector3 plane in planes)
+                {
+                    if (plane.Dot(normal) > 0.998f)
+                    {
+                        newPlane = false;
                         break;
                     }
                 }
-                if (!(has_plane))
-                {
-                    active_planes.Add(n);
-                }
-                Vector3 rem = (slid * maxf((1.0f - safe), 0.0f));
-                for (int _pass = 0; _pass < ((active_planes.Count * 2) + 1); _pass++)
+                if (newPlane)
+                    planes.Add(normal);
+                else if (hit.Safe <= 1e-5f)
+                    break; // No additional progress on the same contact.
+
+                for (int pass = 0; pass < planes.Count * 2 + 1; pass++)
                 {
                     bool changed = false;
-                    foreach (Vector3 p in active_planes)
+                    foreach (Vector3 plane in planes)
                     {
-                        float dp = rem.Dot(p);
-                        if ((dp < -1e-5f))
+                        float intoPlane = untraveled.Dot(plane);
+                        if (intoPlane < -1e-5f)
                         {
-                            rem = (rem - (p * dp));
+                            untraveled -= plane * intoPlane;
                             changed = true;
                         }
                     }
-                    if (!(changed))
+                    if (!changed)
+                        break;
+                }
+                if (untraveled.Dot(chunk) <= 1e-6f)
+                    break;
+                bool intoCorner = false;
+                foreach (Vector3 plane in planes)
+                {
+                    if (untraveled.Dot(plane) < -1e-3f)
                     {
+                        intoCorner = true;
                         break;
                     }
                 }
-                bool blocked_by_corner = ((rem.LengthSquared() < 1e-10f) || (rem.Dot(chunk) <= 1e-6f));
-                if (!(blocked_by_corner))
-                {
-                    foreach (Vector3 p in active_planes)
-                    {
-                        if ((rem.Dot(p) < -1e-3f))
-                        {
-                            blocked_by_corner = true;
-                            break;
-                        }
-                    }
-                }
-                if (blocked_by_corner)
-                {
-                    slid = Vector3.Zero;
+                if (intoCorner)
                     break;
-                }
-                slid = rem;
+                remaining = untraveled;
             }
         }
     }
 
+    private static Vector3 ImpactProbe(Vector3 start, Vector3 motion, SweepResult hit)
+    {
+        // Sample a hair past first contact so GetRestInfo can provide a normal
+        // even when the backend marks the exact touching transform as clear.
+        return start + motion * hit.Unsafe + motion.Normalized() * 0.003f;
+    }
+
+    private bool TryStep(Shape3D core, Vector3 coreOffset, Vector3 forward, Vector3 normal, int mask)
+    {
+        if (forward.LengthSquared() < 1e-8f)
+            return false;
+        float reach = lerpf(tuning.climb_reach, tuning.liquid_climb_reach, model.liquid) * model.scale;
+        if (reach <= CoreFloorInset || normal.Y < -0.05f)
+            return false;
+
+        // A center-height hit isn't a curb or a climbable floor slope.
+        if (Sweep(model.core_sphere_center(), forward, core_sphere_shape(), mask).Hit)
+            return false;
+
+        Vector3 origin = model.foot + coreOffset;
+        Vector3 lift = Vector3.Up * reach;
+        if (Sweep(origin, lift, core, mask).Hit || Sweep(origin + lift, forward, core, mask).Hit)
+            return false;
+
+        Vector3 raised = origin + lift + forward;
+        var down = Sweep(raised, -lift, core, LAYER_WORLD);
+        if (!down.Hit)
+            return false; // No real surface to step onto within the allowed rise.
+        debug_rest_count++;
+        using var floor = _space().GetRestInfo(_query(ImpactProbe(raised, -lift, down), core, true, LAYER_WORLD));
+        if (floor.Count == 0 || VVec3(floor["normal"]).Y < 0.5f)
+            return false;
+
+        float settleDistance = maxf(0.0f, down.Safe * reach - tuning.skin - CoreFloorInset);
+        Vector3 move = forward + Vector3.Up * (reach - settleDistance);
+        owner_node.GlobalPosition += move;
+        _sync_foot();
+        return true;
+    }
+
     public float apply_slime_separation(Vector3 push, Vector3 normal)
     {
-        if ((push.LengthSquared() < 1e-10f))
-        {
+        if (!push.IsFinite() || push.LengthSquared() < 1e-10f)
             return 0.0f;
-        }
-        Vector3 n = new Vector3(normal.X, 0.0f, normal.Z);
-        if ((n.LengthSquared() > 1e-8f))
-        {
-            n = n.Normalized();
-            if ((velocity.Dot(n) < 0.0f))
-            {
-                velocity = velocity.Slide(n);
-            }
-        }
+
+        Vector3 n = new Vector3(normal.X, 0.0f, normal.Z).Normalized();
+        if (n.LengthSquared() > 1e-8f && velocity.Dot(n) < 0.0f)
+            velocity = velocity.Slide(n);
         _sync_foot();
-        GArray fr = _cast(core_sweep_origin(), push, true, core_sphere_shape(), LAYER_OBSTACLES);
-        float safe = VFloat(fr[0]);
-        float @unsafe = VFloat(fr[1]);
-        if ((@unsafe >= 0.999999f))
+        var core = CoreSpan(model.foot, model.scale, out Vector3 center);
+        float safe = Sweep(center, push, core, LAYER_WORLD).Safe;
+        if (safe > 1e-5f)
         {
-            safe = 1.0f;
-        }
-        safe = clampf(safe, 0.0f, 1.0f);
-        if ((safe > 1e-5f))
-        {
-            owner_node.GlobalPosition += (push * safe);
+            owner_node.GlobalPosition += push * safe;
             _sync_foot();
         }
         return safe;
@@ -575,141 +561,100 @@ public partial class SlimeMotor : RefCounted
     public void update_support()
     {
         _sync_foot();
-        float reach = maxf((lerpf(tuning.climb_reach, tuning.liquid_climb_reach, model.liquid) * model.scale), 0.22f);
-        float drop = maxf((reach + (2.0f * model.scale)), 0.95f);
-        Vector3 start = (model.foot + new Vector3(0, reach, 0));
+        float reach = maxf(lerpf(tuning.climb_reach, tuning.liquid_climb_reach, model.liquid) * model.scale, 0.22f);
+        float drop = maxf(reach + 2.0f * model.scale, 0.95f);
         float best = tuning.floor_y;
         GodotObject body = null;
-        bool found = false;
-        float wide_r = maxf(((model.rest_max_radius * model.scale) * 0.55f), model.core_sphere_radius());
-        SphereShape3D wide_sph = core_sphere_shape(wide_r);
-        Vector3 wide_start = (model.foot + new Vector3(0, (reach + wide_r), 0));
-        GArray fr = _cast(wide_start, new Vector3(0, -drop, 0), false, wide_sph, (LAYER_TERRAIN | LAYER_OBSTACLES));
-        float @unsafe = VFloat(fr[1]);
-        if ((@unsafe < 0.999999f))
+        Vector3 normal = Vector3.Up;
+        float coreRadius = model.core_sphere_radius();
+        float wide = maxf(model.rest_max_radius * model.scale * 0.55f, coreRadius);
+        bool found = TrySupport(wide, reach, drop, LAYER_WORLD, 0.5f, out best, out body, out normal);
+        if (!found)
+            found = TrySupport(coreRadius, reach, drop, LAYER_WORLD, 0.5f, out best, out body, out normal);
+        if (!found)
+            found = TrySupport(minf(coreRadius, 0.20f * model.scale), reach, drop, LAYER_TERRAIN, 0.35f,
+                out best, out body, out normal);
+        if (!found)
         {
-            Vector3 at = (wide_start + (new Vector3(0, -drop, 0) * @unsafe));
-            debug_rest_count += 1;
-            GDict rest = _space().GetRestInfo(_query(at, wide_sph, false, (LAYER_TERRAIN | LAYER_OBSTACLES)));
-            if ((!((rest.Count == 0)) && (VVec3(rest["normal"]).Y > 0.5f)))
-            {
-                float top = VVec3(rest["point"]).Y;
-                if (((top <= ((model.foot.Y + reach) + tuning.skin)) && (top > best)))
-                {
-                    float rise = ((top + tuning.skin) - model.foot.Y);
-                    if (((rise <= 1e-4f) || (ceiling_clearance_up(rise) >= (rise - 1e-4f))))
-                    {
-                        best = top;
-                        body = VObj<GodotObject>(DGet(rest, "collider"));
-                        ground_normal = VVec3(rest["normal"]);
-                        found = true;
-                    }
-                }
-            }
-        }
-        if (!(found))
-        {
-            float core_r = model.core_sphere_radius();
-            SphereShape3D core_sph = core_sphere_shape(core_r);
-            Vector3 core_start = (model.foot + new Vector3(0, (reach + core_r), 0));
-            GArray fr_c = _cast(core_start, new Vector3(0, -drop, 0), false, core_sph, (LAYER_TERRAIN | LAYER_OBSTACLES));
-            float u_c = VFloat(fr_c[1]);
-            if ((u_c < 0.999999f))
-            {
-                Vector3 at_c = (core_start + (new Vector3(0, -drop, 0) * u_c));
-                debug_rest_count += 1;
-                GDict rest_c = _space().GetRestInfo(_query(at_c, core_sph, false, (LAYER_TERRAIN | LAYER_OBSTACLES)));
-                if ((!((rest_c.Count == 0)) && (VVec3(rest_c["normal"]).Y > 0.5f)))
-                {
-                    float top_c = VVec3(rest_c["point"]).Y;
-                    if (((top_c <= ((model.foot.Y + reach) + tuning.skin)) && (top_c > best)))
-                    {
-                        float rise_c = ((top_c + tuning.skin) - model.foot.Y);
-                        if (((rise_c <= 1e-4f) || (ceiling_clearance_up(rise_c, model.core_shape(2)) >= (rise_c - 1e-4f))))
-                        {
-                            best = top_c;
-                            body = VObj<GodotObject>(DGet(rest_c, "collider"));
-                            ground_normal = VVec3(rest_c["normal"]);
-                            found = true;
-                        }
-                    }
-                }
-            }
-        }
-        if (!(found))
-        {
-            float slim_r = minf(model.core_sphere_radius(), (0.20f * model.scale));
-            SphereShape3D slim_sph = core_sphere_shape(slim_r);
-            Vector3 slim_start = (model.foot + new Vector3(0, (reach + slim_r), 0));
-            GArray fr_t = _cast(slim_start, new Vector3(0, -drop, 0), false, slim_sph, LAYER_TERRAIN);
-            float u_t = VFloat(fr_t[1]);
-            if ((u_t < 0.999999f))
-            {
-                Vector3 at_t = (slim_start + (new Vector3(0, -drop, 0) * u_t));
-                debug_rest_count += 1;
-                GDict rest_t = _space().GetRestInfo(_query(at_t, slim_sph, false, LAYER_TERRAIN));
-                if ((!((rest_t.Count == 0)) && (VVec3(rest_t["normal"]).Y > 0.35f)))
-                {
-                    float top_t = VVec3(rest_t["point"]).Y;
-                    if (((top_t <= ((model.foot.Y + reach) + tuning.skin)) && (top_t > best)))
-                    {
-                        float rise_t = ((top_t + tuning.skin) - model.foot.Y);
-                        if (((rise_t <= 1e-4f) || (ceiling_clearance_up(rise_t, model.core_shape(2)) >= (rise_t - 1e-4f))))
-                        {
-                            best = top_t;
-                            body = VObj<GodotObject>(DGet(rest_t, "collider"));
-                            ground_normal = VVec3(rest_t["normal"]);
-                            found = true;
-                        }
-                    }
-                }
-            }
-        }
-        if (!(found))
-        {
-            if ((_deep_ray_query == null))
-            {
-                _deep_ray_query = new PhysicsRayQueryParameters3D();
-            }
-            _deep_ray_query.From = (model.foot + new Vector3(0.0f, (reach + 0.5f), 0.0f));
-            _deep_ray_query.To = new Vector3(model.foot.X, tuning.floor_y, model.foot.Z);
-            _deep_ray_query.CollisionMask = (uint)((LAYER_TERRAIN | LAYER_OBSTACLES));
+            _deep_ray_query.From = model.foot + Vector3.Up * (reach + 0.5f);
+            _deep_ray_query.To = model.foot with { Y = tuning.floor_y };
+            _deep_ray_query.CollisionMask = (uint)LAYER_WORLD;
             _deep_ray_query.CollideWithBodies = true;
             _deep_ray_query.CollideWithAreas = false;
-            _deep_ray_query.Exclude = ToGodotTypedArray(_exclude);
-            GDict deep_hit = _space().IntersectRay(_deep_ray_query);
-            if (!((deep_hit.Count == 0)))
+            using var hit = _space().IntersectRay(_deep_ray_query);
+            if (hit.Count > 0)
             {
-                Vector3 d_norm = VVec3(deep_hit["normal"]);
-                float d_y = (VVec3(deep_hit["position"])).Y;
-                if ((((d_norm.Y > 0.35f) && (d_y <= ((model.foot.Y + reach) + tuning.skin))) && (d_y > best)))
+                Vector3 hitNormal = VVec3(hit["normal"]);
+                float top = VVec3(hit["position"]).Y;
+                if (hitNormal.Y > 0.35f && SupportTopReachable(top, reach))
                 {
-                    best = d_y;
-                    body = VObj<GodotObject>(DGet(deep_hit, "collider"));
-                    ground_normal = d_norm;
+                    best = top;
+                    normal = hitNormal;
+                    body = VObj<GodotObject>(DGet(hit, "collider"));
                     found = true;
                 }
             }
         }
+
         _analytical_floor_y = tuning.floor_y;
-        Node terrain = _get_terrain();
-        if (((terrain != null) && terrain.HasMethod(new StringName("sample_support_floor"))))
+        if (_get_terrain() is TerrainScene terrain)
         {
-            Vector4 ana = ((TerrainScene)terrain).sample_support_floor(model.foot.X, model.foot.Z, model.foot.Y);
-            if ((is_finite(ana.W) && (ana.W > (tuning.floor_y + 1.0f))))
+            Vector4 sample = terrain.sample_support_floor(model.foot.X, model.foot.Z, model.foot.Y);
+            if (is_finite(sample.W) && sample.W > tuning.floor_y + 1.0f)
             {
-                _analytical_floor_y = ana.W;
-                if (((!(found) && (ana.W <= ((model.foot.Y + reach) + tuning.skin))) && (ana.W > best)))
+                _analytical_floor_y = sample.W;
+                if (!found && SupportTopReachable(sample.W, reach))
                 {
-                    best = ana.W;
-                    ground_normal = new Vector3(ana.X, ana.Y, ana.Z).Normalized();
+                    best = sample.W;
+                    normal = new Vector3(sample.X, sample.Y, sample.Z).Normalized();
                     found = true;
                 }
             }
         }
+        ground_normal = normal;
         has_real_support = found;
         support_y = best;
         ground_body = body;
+    }
+
+    private bool TrySupport(float radius, float reach, float drop, int mask, float minNormalY,
+        out float best, out GodotObject body, out Vector3 normal)
+    {
+        best = tuning.floor_y;
+        body = null;
+        normal = Vector3.Up;
+        if (radius <= 0.0f)
+            return false;
+
+        var sphere = core_sphere_shape(radius);
+        Vector3 start = model.foot + Vector3.Up * (reach + radius);
+        Vector3 down = Vector3.Down * drop;
+        var contact = Sweep(start, down, sphere, mask);
+        if (!contact.Hit)
+            return false;
+
+        debug_rest_count++;
+        using var rest = _space().GetRestInfo(_query(ImpactProbe(start, down, contact), sphere, true, mask));
+        if (rest.Count == 0)
+            return false;
+
+        Vector3 n = VVec3(rest["normal"]);
+        float top = VVec3(rest["point"]).Y;
+        if (n.Y <= minNormalY || !SupportTopReachable(top, reach))
+            return false;
+
+        best = top;
+        normal = n;
+        body = ColliderFromRest(rest);
+        return true;
+    }
+
+    private bool SupportTopReachable(float top, float reach)
+    {
+        if (top <= tuning.floor_y || top > model.foot.Y + reach + tuning.skin)
+            return false;
+        float rise = top + tuning.skin - model.foot.Y;
+        return rise <= 1e-4f || ceiling_clearance_from(model.foot, rise) >= rise - 1e-4f;
     }
 
     public float ceiling_clearance_up(float max_rise, Shape3D probe = null)
@@ -720,17 +665,13 @@ public partial class SlimeMotor : RefCounted
 
     public float ceiling_clearance_from(Vector3 from_foot, float max_rise, Shape3D probe = null)
     {
-        if ((max_rise <= 0.0f))
-        {
+        if (max_rise <= 0.0f)
             return 0.0f;
-        }
-        GArray fr = _cast(from_foot, new Vector3(0.0f, max_rise, 0.0f), false, probe, LAYER_OBSTACLES);
-        float @unsafe = VFloat(fr[1]);
-        if ((@unsafe >= 0.999999f))
-        {
-            return INF;
-        }
-        return maxf(0.0f, ((@unsafe * max_rise) - tuning.skin));
+
+        Vector3 origin = from_foot;
+        Shape3D shape = probe ?? CoreSpan(from_foot, model.scale, out origin);
+        var hit = Sweep(origin, Vector3.Up * max_rise, shape, MotionMask);
+        return hit.Hit ? hit.Safe * max_rise : INF;
     }
 
     public void update_water_state(float dt, bool is_subterranean)
@@ -902,41 +843,36 @@ public partial class SlimeMotor : RefCounted
             float follow_rate = 120.0f;
             desired = (((target_foot - foot_y)) * ((1.0f - exp((-follow_rate * dt)))));
         }
+        // Clamp the *requested* displacement, not the position after a sweep.
+        // Overriding a checked position could push the core through an intervening solid.
+        if (desired < 0.0f && foot_y >= target_foot)
+            desired = maxf(desired, target_foot - foot_y);
+        if (_analytical_floor_y > tuning.floor_y + 1.0f && foot_y >= _analytical_floor_y - 0.65f)
+            desired = maxf(desired, _analytical_floor_y + tuning.skin - foot_y);
+
         desired = clampf(desired, -1.6f, 1.6f);
-        if ((absf(desired) <= 1e-7f))
+        if (absf(desired) <= 1e-7f)
         {
             _sync_foot();
             return;
         }
         float safe = _sweep_vertical(desired);
-        float next_foot = (foot_y + (desired * safe));
-        if (((desired < 0.0f) && (next_foot < target_foot)))
+        float next_foot = foot_y + desired * safe;
+        if (safe < 1.0f)
         {
-            next_foot = target_foot;
-        }
-        if ((safe < 0.999999f))
-        {
-            if (was_airborne)
+            if (desired < 0.0f)
             {
-                just_landed = true;
-                landing_impact_speed = absf(vertical_vel);
+                if (was_airborne)
+                {
+                    just_landed = true;
+                    landing_impact_speed = absf(vertical_vel);
+                }
+                on_ground = true;
             }
+            // An upward collision interrupts the jump but is not a landing.
             vertical_vel = 0.0f;
-            if ((desired < 0.0f))
-            {
-                on_ground = true;
-            }
         }
-        if ((_analytical_floor_y > (tuning.floor_y + 1.0f)))
-        {
-            if (((foot_y >= (_analytical_floor_y - 0.65f)) && (next_foot < (_analytical_floor_y + tuning.skin))))
-            {
-                next_foot = (_analytical_floor_y + tuning.skin);
-                vertical_vel = maxf(vertical_vel, 0.0f);
-                on_ground = true;
-            }
-        }
-        owner_node.GlobalPosition = owner_node.GlobalPosition with { Y = (next_foot + (model.rest_half_height * model.scale)) };
+        owner_node.GlobalPosition = owner_node.GlobalPosition with { Y = next_foot + model.rest_half_height * model.scale };
         _sync_foot();
     }
 
@@ -948,27 +884,13 @@ public partial class SlimeMotor : RefCounted
     public float _sweep_vertical(float delta)
     {
         _sync_foot();
-        float best_safe = 1.0f;
-        GArray fr = _cast(model.foot, new Vector3(0.0f, delta, 0.0f));
-        if ((VFloat(fr[1]) < 0.999999f))
-        {
-            best_safe = minf(best_safe, clampf(VFloat(fr[0]), 0.0f, 1.0f));
-        }
-        if ((delta < 0.0f))
-        {
-            SphereShape3D sphere = core_sphere_shape();
-            GArray fr_base = _cast(core_sweep_origin(), new Vector3(0.0f, delta, 0.0f), true, sphere, LAYER_OBSTACLES);
-            if (((VFloat(fr_base[1]) < 0.999999f) && !((((VFloat(fr_base[0]) <= 0.0f) && (VFloat(fr_base[1]) <= 0.0f))))))
-            {
-                best_safe = minf(best_safe, clampf(VFloat(fr_base[0]), 0.0f, 1.0f));
-            }
-            GArray fr_ctr = _cast(model.core_sphere_center(), new Vector3(0.0f, delta, 0.0f), true, sphere, LAYER_OBSTACLES);
-            if (((VFloat(fr_ctr[1]) < 0.999999f) && !((((VFloat(fr_ctr[0]) <= 0.0f) && (VFloat(fr_ctr[1]) <= 0.0f))))))
-            {
-                best_safe = minf(best_safe, clampf(VFloat(fr_ctr[0]), 0.0f, 1.0f));
-            }
-        }
-        return best_safe;
+        Vector3 motion = Vector3.Up * delta;
+        var core = CoreSpan(model.foot, model.scale, out Vector3 origin);
+        int mask = MotionMask;
+        float safe = Sweep(origin, motion, core, mask).Safe;
+        if (delta < 0.0f)
+            safe = minf(safe, Sweep(model.foot, motion, model.shape, mask).Safe);
+        return safe;
     }
 
     public bool posture_is_legal(float p_scale, float p_liquid, float p_height_ratio, float p_squeeze, Vector3 p_axis)
@@ -1069,34 +991,35 @@ public partial class SlimeMotor : RefCounted
 
     public bool spawn_is_clear(Vector3 at_foot, float p_scale)
     {
+        if (!core_span_clear(at_foot, p_scale, LAYER_SOLID))
+            return false;
         ConvexPolygonShape3D shape = model.cached_shape(p_scale, 0.0f, 1.0f, 1.0f, Vector3.Right, 1);
-        debug_intersect_count += 1;
-        return (_space().IntersectShape(_query(at_foot, shape, true, LAYER_SOLID), 1).Count == 0);
+        debug_intersect_count++;
+        var hit = _space().IntersectShape(_query(at_foot, shape, true, LAYER_SOLID), 1);
+        return hit.Count == 0;
     }
 
     public bool sweep_is_clear(Vector3 from_foot, Vector3 to_foot, float p_scale)
     {
-        ConvexPolygonShape3D shape = model.cached_shape(p_scale, 0.0f, 1.0f, 1.0f, Vector3.Right, 1);
-        GArray fr = _cast(from_foot, (to_foot - from_foot), true, shape, LAYER_OBSTACLES);
-        return (VFloat(fr[1]) >= 0.999999f);
+        Vector3 motion = to_foot - from_foot;
+        var core = CoreSpan(from_foot, p_scale, out Vector3 origin);
+        if (Sweep(origin, motion, core, LAYER_WORLD).Hit || !core_span_clear(to_foot, p_scale))
+            return false;
+        var shape = model.cached_shape(p_scale, 0.0f, 1.0f, 1.0f, Vector3.Right, 1);
+        return !Sweep(from_foot, motion, shape, LAYER_WORLD).Hit;
     }
 
     public float sweep_clear_distance(float p_scale, Vector3 motion)
     {
-        float len = motion.Length();
-        if ((len <= 1e-6f))
-        {
+        float length = motion.Length();
+        if (length <= 1e-6f)
             return 0.0f;
-        }
-        ConvexPolygonShape3D shape = model.cached_shape(p_scale, 0.0f, 1.0f, 1.0f, Vector3.Right, 1);
+
         _sync_foot();
-        GArray fr = _cast(model.foot, motion, true, shape, LAYER_OBSTACLES);
-        float @unsafe = VFloat(fr[1]);
-        if ((@unsafe >= 0.999999f))
-        {
-            return len;
-        }
-        return (clampf(@unsafe, 0.0f, 1.0f) * len);
+        var core = CoreSpan(model.foot, p_scale, out Vector3 origin);
+        var shape = model.cached_shape(p_scale, 0.0f, 1.0f, 1.0f, Vector3.Right, 1);
+        return length * minf(Sweep(origin, motion, core, LAYER_WORLD).Safe,
+            Sweep(model.foot, motion, shape, LAYER_WORLD).Safe);
     }
 
     public string describe_block(float p_height_ratio, float p_squeeze)

@@ -1884,7 +1884,6 @@ public partial class SlimeProps : Node3D
     public void _register_motor_contacts(Slime s, float dt)
     {
         List<GodotObject> bodies = s.motor.contact_bodies;
-        List<Vector3> normals = s.motor.contact_normals;
         if ((bodies.Count == 0))
         {
             return;
@@ -1897,7 +1896,7 @@ public partial class SlimeProps : Node3D
             {
                 continue;
             }
-            Vector3 n = ((i < normals.Count) ? normals[i] : Vector3.Zero);
+            Vector3 n = s.motor.contact_normal_for_body(i);
             p.touch = s.time;
             p.touch_slime = s;
             p.cnx = n.X;
@@ -1914,10 +1913,10 @@ public partial class SlimeProps : Node3D
         }
         SlimeProps.PropData p0 = _prop_of_body(bodies[0]);
         float vin = s.motor.impact_speed;
-        if (((((p0 != null) && (vin > 0.6f)) && (s.model.squeeze > 0.85f)) && ((s.time - p0.hit_cd) > 0.3f)))
+        if (((((p0 != null) && (vin > 0.6f)) && (s.squeeze_k > 0.85f)) && ((s.time - p0.hit_cd) > 0.3f)))
         {
             p0.hit_cd = s.time;
-            Vector3 n0 = normals[0];
+            Vector3 n0 = s.motor.contact_normal_for_body(0);
             float sev = minf(1.0f, pow((vin / 8.5f), 0.9f));
             s.splat_v += ((sev * 28.0f) * ((1.0f + (0.5f * s.sharp_amt))));
             s.trigger_poke((new Vector3(-n0.X, -0.15f, -n0.Z).Normalized() * 1.6f), new Vector3(((n0.X * 1.6f) * sev), (0.18f * sev), ((n0.Z * 1.6f) * sev)));
