@@ -3858,9 +3858,26 @@ public partial class TerrainScene : Node3D
         return xforms;
     }
 
+    // Keep only the public Godot API at the Variant boundary; a foliage recenter
+    // can regroup thousands of instances on the main thread.
+    private sealed class InstanceChunk
+    {
+        public readonly Vector2I Key;
+        public readonly List<Transform3D> Transforms = new();
+        public readonly List<Color> CustomData;
+        public Vector3 Min, Max;
+
+        public InstanceChunk(Vector2I key, Vector3 firstPosition, bool hasCustomData)
+        {
+            Key = key;
+            Min = Max = firstPosition;
+            if (hasCustomData)
+                CustomData = new();
+        }
+    }
+
     public void _build_chunked_multimeshes(Node3D parent_node, Mesh mesh, GArray transforms, float vis_end, float vis_margin, GeometryInstance3D.ShadowCastingSetting cast_shadow, Material material = null, float chunk_size = 48.0f, float aabb_grow_margin = 2.0f, string chunk_prefix = "Chunk_", float vis_begin = 0.0f, float vis_begin_margin = 0.0f, GArray custom_data = null)
     {
-        custom_data ??= new GArray();
         foreach (Node child in parent_node.GetChildren())
         {
             if (child.Name.ToString().StartsWith(chunk_prefix))
@@ -3880,45 +3897,33 @@ public partial class TerrainScene : Node3D
         {
             return;
         }
-        bool has_custom = (!((custom_data.Count == 0)) && (custom_data.Count == transforms.Count));
-        GDict chunk_map = new GDict();
-        GDict custom_map = new GDict();
-        for (int idx_t = 0; idx_t < transforms.Count; idx_t++)
+        int count = transforms.Count;
+        bool has_custom = custom_data != null && custom_data.Count == count;
+        var byCell = new Dictionary<Vector2I, InstanceChunk>();
+        var chunks = new List<InstanceChunk>();
+        for (int i = 0; i < count; i++)
         {
-            Transform3D xf = VTransform3D(transforms[idx_t]);
+            Transform3D xf = VTransform3D(transforms[i]);
             Vector3 p = xf.Origin;
-            Vector2I key = new Vector2I((int)(floor((p.X / chunk_size))), (int)(floor((p.Z / chunk_size))));
-            GArray arr = VArr(DGet(chunk_map, key, new GArray()));
-            arr.Add(xf);
-            chunk_map[key] = arr;
+            var key = new Vector2I((int)floor(p.X / chunk_size), (int)floor(p.Z / chunk_size));
+            if (!byCell.TryGetValue(key, out var chunk))
+            {
+                chunk = new InstanceChunk(key, p, has_custom);
+                byCell.Add(key, chunk);
+                chunks.Add(chunk); // Preserve the original first-seen node order.
+            }
+            chunk.Transforms.Add(xf);
             if (has_custom)
-            {
-                GArray carr = VArr(DGet(custom_map, key, new GArray()));
-                carr.Add(custom_data[idx_t]);
-                custom_map[key] = carr;
-            }
+                chunk.CustomData.Add(VColor(custom_data[i]));
+            chunk.Min = chunk.Min.Min(p);
+            chunk.Max = chunk.Max.Max(p);
         }
-        foreach (Variant _it2 in new GArray(chunk_map.Keys))
+
+        foreach (var chunk in chunks)
         {
-            Vector2I key = VVec2I(_it2);
-            GArray chunk_xforms = VArr(chunk_map[key]);
-            if ((chunk_xforms.Count == 0))
-            {
-                continue;
-            }
-            Vector3 min_pt = new Vector3(INF, INF, INF);
-            Vector3 max_pt = new Vector3(-INF, -INF, -INF);
-            for (int i = 0; i < chunk_xforms.Count; i++)
-            {
-                Vector3 o = (VTransform3D(chunk_xforms[i])).Origin;
-                min_pt.X = minf(min_pt.X, o.X);
-                min_pt.Y = minf(min_pt.Y, o.Y);
-                min_pt.Z = minf(min_pt.Z, o.Z);
-                max_pt.X = maxf(max_pt.X, o.X);
-                max_pt.Y = maxf(max_pt.Y, o.Y);
-                max_pt.Z = maxf(max_pt.Z, o.Z);
-            }
-            Aabb tight_aabb = new Aabb(min_pt, (max_pt - min_pt)).Grow(aabb_grow_margin);
+            Vector2I key = chunk.Key;
+            List<Transform3D> chunk_xforms = chunk.Transforms;
+            Aabb tight_aabb = new Aabb(chunk.Min, chunk.Max - chunk.Min).Grow(aabb_grow_margin);
             Vector3 center = tight_aabb.GetCenter();
             float half_diag = (tight_aabb.Size.Length() * 0.5f);
             MultiMesh mm = new MultiMesh();
@@ -3929,15 +3934,14 @@ public partial class TerrainScene : Node3D
             }
             mm.Mesh = mesh;
             mm.InstanceCount = chunk_xforms.Count;
-            GArray chunk_custom = (has_custom ? VArr(DGet(custom_map, key, new GArray())) : new GArray());
             for (int i = 0; i < chunk_xforms.Count; i++)
             {
-                Transform3D xf = VTransform3D(chunk_xforms[i]);
+                Transform3D xf = chunk_xforms[i];
                 xf.Origin -= center;
                 mm.SetInstanceTransform(i, xf);
                 if (has_custom)
                 {
-                    mm.SetInstanceCustomData(i, VColor(chunk_custom[i]));
+                    mm.SetInstanceCustomData(i, chunk.CustomData[i]);
                 }
             }
             MultiMeshInstance3D chunk_inst = new MultiMeshInstance3D();
