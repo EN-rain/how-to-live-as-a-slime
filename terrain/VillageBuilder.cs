@@ -268,13 +268,17 @@ public partial class VillageBuilder : RefCounted
     {
         int tseed = (((terrain != null) && (terrain.Get("terrain_seed").VariantType != Variant.Type.Nil)) ? VInt(terrain.Get("terrain_seed")) : 0);
         string script_md5 = FileAccess.GetMd5("res://terrain/VillageBuilder.cs");
-        return FormatArgs("v1|%s|%d|%d|%s", str(VILLAGE_CENTER), HOUSE_SPECS.Count, tseed, script_md5);
+        return FormatArgs("v2|%s|%d|%d|%s", str(VILLAGE_CENTER), HOUSE_SPECS.Count, tseed, script_md5);
     }
 
     public static void _set_owner_recursive(Node node, Node owner_root)
     {
         foreach (Node ch in node.GetChildren())
         {
+            // This is a flat, post-batch snapshot. Re-instancing an imported GLB
+            // here would resurrect the geometry we just merged, and replace its
+            // still-owned children (notably chest animations) on every warm start.
+            if (!string.IsNullOrEmpty(ch.SceneFilePath)) ch.SceneFilePath = "";
             ch.Owner = owner_root;
             _set_owner_recursive(ch, owner_root);
         }
@@ -373,6 +377,17 @@ public partial class VillageBuilder : RefCounted
         root.SetMeta("cobble_mats", cobbles);
     }
 
+    private static bool MatchesVillageBake(PackedScene scene, string signature)
+    {
+        if (scene == null) return false;
+        var state = scene.GetState();
+        if (state.GetNodeCount() == 0) return false;
+        for (int i = 0; i < state.GetNodePropertyCount(0); i++)
+            if (state.GetNodePropertyName(0, i) == "metadata/vb_sig")
+                return state.GetNodePropertyValue(0, i).AsString() == signature;
+        return false;
+    }
+
     public static Node3D build_village(Node3D terrain, Node village_region = null)
     {
         return BuildVillagePhased(terrain, village_region, null).GetAwaiter().GetResult();
@@ -384,28 +399,22 @@ public partial class VillageBuilder : RefCounted
         Node3D root = null;
         if (ResourceLoader.Exists(VILLAGE_CACHE_PATH))
         {
-            PackedScene cached_ps = (GD.Load(VILLAGE_CACHE_PATH) as PackedScene);
-            if ((cached_ps != null))
+            var saved = ResourceLoader.Load<PackedScene>(VILLAGE_CACHE_PATH, "", ResourceLoader.CacheMode.Ignore);
+            // Reject an obsolete bake *before* instantiation. Loading and then
+            // freeing the old nested GLBs can already orphan children.
+            if (MatchesVillageBake(saved, sig) && saved.Instantiate() is Node3D inst)
             {
-                Node3D inst = (cached_ps.Instantiate() as Node3D);
-                if (((inst != null) && (str(inst.GetMeta("vb_sig", "")) == sig)))
+                Node old = terrain.GetNodeOrNull("Village");
+                if (old != null)
                 {
-                    Node old = terrain.GetNodeOrNull("Village");
-                    if ((old != null))
-                    {
-                        old.Name = "Village_Old";
-                        old.QueueFree();
-                    }
-                    inst.Name = "Village";
-                    terrain.AddChild(inst);
-                    _restore_cached_village_refs(inst);
-                    update_night_lights(inst, 0.0f, 0.0f);
-                    root = inst;
+                    old.Name = "Village_Old";
+                    old.QueueFree();
                 }
-                else if ((inst != null))
-                {
-                    inst.Free();
-                }
+                inst.Name = "Village";
+                terrain.AddChild(inst);
+                _restore_cached_village_refs(inst);
+                update_night_lights(inst, 0.0f, 0.0f);
+                root = inst;
             }
         }
         if ((root == null))
@@ -422,13 +431,25 @@ public partial class VillageBuilder : RefCounted
                     if (boot != null) await boot.PaintPhase("Saving the prepared village for future starts…");
                     _set_owner_recursive(root, root);
                     PackedScene ps = new PackedScene();
-                    if ((ps.Pack(root) == Error.Ok))
+                    // Night lights contain runtime node references, not assets.
+                    // They are collected again by _restore_cached_village_refs.
+                    var lights = root.GetMeta("village_lights");
+                    root.RemoveMeta("village_lights");
+                    Error packed;
+                    try { packed = ps.Pack(root); }
+                    finally { root.SetMeta("village_lights", lights); }
+                    if (packed == Error.Ok)
                     {
-                        ResourceSaver.Save(ps, VILLAGE_CACHE_PATH, ResourceSaver.SaverFlags.Compress);
+                        // This is a disposable local cache, not a shipped asset. Avoid
+                        // compressing the whole scene on the startup/render thread.
+                        if (boot != null && boot.ShouldYield) await boot.DrawAndYield();
+                        ResourceSaver.Save(ps, VILLAGE_CACHE_PATH, boot == null
+                            ? ResourceSaver.SaverFlags.Compress : (ResourceSaver.SaverFlags)0);
                     }
                 }
             }
         }
+        if (root != null) ShadePlaza(root);
         if ((((root != null) && (village_region != null)) && village_region.HasMethod("get_profile")))
         {
             Variant vp = village_region.Call("get_profile");
@@ -463,12 +484,14 @@ public partial class VillageBuilder : RefCounted
         StandardMaterial3D l_mat = VObj<StandardMaterial3D>(village_root.GetMeta("lantern_mat", default(Variant)));
         if ((l_mat != null))
         {
-            l_mat.EmissionEnergyMultiplier = lerpf(0.06f, 3.8f, s);
+            l_mat.AlbedoColor = new Color(.63f,.445f,.215f).Lerp(new Color(1f,.9f,.65f),s);
+            l_mat.EmissionEnergyMultiplier = lerpf(.025f, 3.8f, s);
         }
         StandardMaterial3D w_mat = VObj<StandardMaterial3D>(village_root.GetMeta("window_mat", default(Variant)));
         if ((w_mat != null))
         {
-            w_mat.EmissionEnergyMultiplier = lerpf(0.03f, 1.55f, s);
+            w_mat.AlbedoColor = new Color(.52f,.455f,.36f).Lerp(new Color(.95f,.76f,.44f),s);
+            w_mat.EmissionEnergyMultiplier = lerpf(.018f, 1.55f, s);
         }
         GArray cobbles = VArr(village_root.GetMeta("cobble_mats", new GArray()));
         foreach (Variant cm in cobbles)
@@ -493,7 +516,20 @@ public partial class VillageBuilder : RefCounted
         return BuildIntoPhased(terrain, null).GetAwaiter().GetResult();
     }
 
-    private async System.Threading.Tasks.Task<Node3D> BuildIntoPhased(Node3D terrain, DesktopWorldBoot boot)
+    private async Task<Node3D> BuildIntoPhased(Node3D terrain, DesktopWorldBoot boot)
+    {
+        try { return await AssembleVillage(terrain, boot); }
+        finally
+        {
+            // Detached templates are Nodes, not reference-counted resources.
+            foreach (Variant value in _ext_scene_cache.Values)
+                if (value.AsGodotObject() is Node template && IsInstanceValid(template) && template.GetParent() == null)
+                    template.Free();
+            _ext_scene_cache.Clear();
+        }
+    }
+
+    private async Task<Node3D> AssembleVillage(Node3D terrain, DesktopWorldBoot boot)
     {
         Node old = terrain.GetNodeOrNull("Village");
         if ((old != null))
@@ -1247,6 +1283,43 @@ public partial class VillageBuilder : RefCounted
         }
     }
 
+    private static void MapGateMasonry(MeshInstance3D gallery)
+    {
+        // Match Wall_UnevenBrick_Straight's texture density (1 × 1.423 tiles
+        // per wall cell). A default box squeezes all six faces onto one tile.
+        using var faces = gallery.Mesh.SurfaceGetArrays(0);
+        Vector3[] positions = faces[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+        Vector3[] normals = faces[(int)Mesh.ArrayType.Normal].AsVector3Array();
+        var uv = new Vector2[positions.Length];
+        for (int i = 0; i < positions.Length; ++i)
+        {
+            Vector3 p = positions[i];
+            Vector3 n = normals[i];
+            if (Mathf.Abs(n.Y) > 0.5f)
+                uv[i] = new Vector2(p.X, p.Z) / CELL;
+            else
+                uv[i] = new Vector2((p.X * n.Z - p.Z * n.X) / CELL, -p.Y * 1.42321f / STORY_H);
+        }
+        faces[(int)Mesh.ArrayType.TexUV] = uv;
+        var mapped = new ArrayMesh();
+        mapped.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, faces);
+        gallery.Mesh = mapped;
+    }
+
+    private void FrameGateFrieze(Node3D bridge, float faceZ)
+    {
+        float z = faceZ + Mathf.Sign(faceZ) * 0.061f * V_SCALE;
+        _add_box_visual(bridge, "FriezeSill", new Vector3(0f, 4.53f * V_SCALE, z),
+            new Vector3(5.28f, 0.12f, 0.12f) * V_SCALE, _mat_wood_trim);
+        foreach (float side in new[] { -1f, 1f })
+        {
+            _add_box_visual(bridge, "FriezePost", new Vector3(side * 0.79f * V_SCALE, 5f * V_SCALE, z),
+                new Vector3(0.13f, 0.86f, 0.105f) * V_SCALE, _mat_wood_trim);
+            _add_box_visual(bridge, "FriezeBrace", new Vector3(side * 1.32f * V_SCALE, 5f * V_SCALE, z),
+                new Vector3(1.28f, 0.11f, 0.09f) * V_SCALE, _mat_wood_trim, new Vector3(0f, 0f, side * 0.685f));
+        }
+    }
+
     public void _build_gatehouse_bridge(Node3D root, StaticBody3D colliders, string bridge_name, Vector2 center_off, float rot_y, float bridge_base_y)
     {
         Node3D bridge = new Node3D();
@@ -1255,10 +1328,12 @@ public partial class VillageBuilder : RefCounted
         bridge.Rotation = new Vector3(0.0f, rot_y, 0.0f);
         root.AddChild(bridge);
         Basis b_basis = new Basis(Vector3.Up, rot_y);
-        StandardMaterial3D bridge_stone_mat = _mat_cobble;
+        // This kit floor and the towers use the same untinted uneven brick.
+        // Keep the animated road material and its UVs untouched.
+        Material bridge_stone_mat = _get_mesh("Floor_UnevenBrick.gltf")?.SurfaceGetMaterial(0) ?? _mat_cobble;
         Vector3 gallery_size = (new Vector3(5.3f, 2.35f, 3.6f) * V_SCALE);
         Vector3 gallery_pos = new Vector3(0.0f, ((3.25f * V_SCALE) + (gallery_size.Y * 0.5f)), 0.0f);
-        _add_box_visual(bridge, "BridgeGallery", gallery_pos, gallery_size, bridge_stone_mat);
+        MapGateMasonry(_add_box_visual(bridge, "BridgeGallery", gallery_pos, gallery_size, bridge_stone_mat));
         _add_box_collider(colliders, new Transform3D(b_basis, (bridge.Position + (b_basis * gallery_pos))), gallery_size);
         StandardMaterial3D plaster_mat = _make_matte_mat(new Color(0.76f, 0.72f, 0.64f), 0.90f);
         foreach (Variant sz in new GArray { (-1.82f * V_SCALE), (1.82f * V_SCALE) })
@@ -1266,6 +1341,7 @@ public partial class VillageBuilder : RefCounted
             _add_box_visual(bridge, "BridgeFrieze", new Vector3(0.0f, (4.95f * V_SCALE), VFloat(sz)), (new Vector3(5.2f, 0.85f, 0.08f) * V_SCALE), plaster_mat);
             _add_box_visual(bridge, "BridgeTrim", new Vector3(0.0f, (3.32f * V_SCALE), VFloat(sz)), (new Vector3(5.35f, 0.24f, 0.22f) * V_SCALE), _mat_wood_trim);
             _add_box_visual(bridge, "BridgeCornice", new Vector3(0.0f, (5.52f * V_SCALE), VFloat(sz)), (new Vector3(5.40f, 0.22f, 0.28f) * V_SCALE), _mat_wood_trim);
+            FrameGateFrieze(bridge, VFloat(sz));
         }
         foreach (Variant sx in new GArray { (-2.15f * V_SCALE), (2.15f * V_SCALE) })
         {
@@ -1845,9 +1921,9 @@ public partial class VillageBuilder : RefCounted
             float wx = (VILLAGE_CENTER.X + off.X);
             float wz = (VILLAGE_CENTER.Z + off.Y);
             Vector2 mm = _sample_patch_minmax(terrain, wx, wz, (1.65f * V_SCALE), (0.95f * V_SCALE), yaw);
-            float top_y = (mm.Y + 0.07f);
             float bot_y = (mm.X - 0.8f);
-            float plinth_h = maxf((top_y - bot_y), 0.90f);
+            float top_y = maxf(mm.Y + 0.07f, bot_y + 0.90f);
+            float plinth_h = top_y - bot_y;
             Node3D stall = new Node3D();
             stall.Name = Format("MarketStall_%d", i);
             stall.Position = new Vector3(wx, 0.0f, wz);
@@ -1902,7 +1978,10 @@ public partial class VillageBuilder : RefCounted
                 stall_body.AddChild(rmi);
             }
             _populate_stall_wares(stall_body, i, 0.0f);
-            _add_box_visual(stall_body, "StallLanternMount", new Vector3(0.0f, 2.26f, 0.66f), new Vector3(0.10f, 0.18f, 0.10f), _mat_iron);
+            _add_box_visual(stall_body, "StallLintel", new Vector3(0f, 2.34f, 0.68f), new Vector3(2.72f, 0.14f, 0.14f), _mat_wood_trim);
+            _add_box_visual(stall_body, "StallLanternMount", new Vector3(0f, 2.26f, 0.66f), new Vector3(0.06f, 0.12f, 0.06f), _mat_iron);
+            _add_box_visual(stall_body, "StallLanternCap", new Vector3(0f, 2.22f, 0.66f), new Vector3(0.24f, 0.04f, 0.24f), _mat_iron);
+            _add_box_visual(stall_body, "StallLanternBase", new Vector3(0f, 1.98f, 0.66f), new Vector3(0.22f, 0.035f, 0.22f), _mat_iron);
             MeshInstance3D sl_glass = _add_box_visual(stall_body, "StallLanternGlow", new Vector3(0.0f, 2.10f, 0.66f), new Vector3(0.20f, 0.24f, 0.20f), _mat_lantern_glow);
             if ((sl_glass != null))
             {
@@ -2343,15 +2422,13 @@ public partial class VillageBuilder : RefCounted
     public void _populate_stall_wares(Node3D stall, int idx, float fy)
     {
         float cy = (fy + 1.02f);
-        _spawn_ext_prop(stall, "res://assets/fishing/barrel.glb", new Vector3(-1.02f, (fy - 0.01f), -0.34f), 0.2f, (Vector3.One * 0.85f), true);
-        if (((idx % 2) == 0))
-        {
-            _spawn_ext_prop(stall, "res://assets/fishing/crate.glb", new Vector3(0.95f, (fy - 0.01f), -0.36f), -0.3f, (Vector3.One * 0.82f), true);
-        }
+        // Rear bay: z = -0.90 … -0.14, inner post faces at x = ±1.28.
+        // Both styles leave a clear center aisle, including the chest lid.
+        _spawn_ext_prop(stall, "res://assets/fishing/barrel.glb", new Vector3(-0.91f, fy, -0.52f), 0.2f, Vector3.One * 0.51f);
+        if (idx % 2 == 0)
+            _spawn_ext_prop(stall, "res://assets/fishing/crate.glb", new Vector3(0.90f, fy, -0.52f), -0.09f, Vector3.One * 0.48f);
         else
-        {
-            _spawn_ext_prop(stall, "res://assets/fishing/chest.glb", new Vector3(0.95f, (fy - 0.01f), -0.34f), 0.15f, (Vector3.One * 0.85f), true);
-        }
+            _spawn_ext_prop(stall, "res://assets/fishing/chest.glb", new Vector3(0.91f, fy, -0.52f), 0.065f, Vector3.One * 0.50f);
         int _m3 = (idx % 4);
         if (_m3 == 0)
         {
@@ -2365,14 +2442,14 @@ public partial class VillageBuilder : RefCounted
                 {
                     MeshInstance3D orb = new MeshInstance3D();
                     SphereMesh sm = new SphereMesh();
-                    sm.Radius = 0.09f;
-                    sm.Height = 0.18f;
+                    sm.Radius = 0.08f;
+                    sm.Height = 0.16f;
                     sm.RadialSegments = 8;
                     sm.Rings = 4;
                     orb.Mesh = sm;
                     orb.MaterialOverride = ((idx < 4) ? apples : cabbage);
                     orb.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-                    orb.Position = new Vector3(VFloat(ax), (cy + 0.15f), VFloat(az));
+                    orb.Position = new Vector3(VFloat(ax), cy + 0.16f, VFloat(az));
                     stall.AddChild(orb);
                 }
             }
@@ -2390,14 +2467,16 @@ public partial class VillageBuilder : RefCounted
                 mel.Position = new Vector3(VFloat(px_off), (cy + 0.13f), 0.24f);
                 stall.AddChild(mel);
             }
-            _spawn_ext_prop(stall, "res://assets/fishing/crate-bottles.glb", new Vector3(0.96f, cy, 0.24f), 0.2f, (Vector3.One * 0.68f), false);
+            _spawn_ext_prop(stall, "res://assets/fishing/crate-bottles.glb", new Vector3(0.94f, cy, 0.24f), 0.055f, Vector3.One * 0.58f, false);
         }
         else if (_m3 == 1)
         {
-            _spawn_ext_prop(stall, "res://assets/nature/Flower_3_Group.gltf", new Vector3(-0.92f, cy, 0.22f), 0.3f, (Vector3.One * 0.85f), false);
-            _spawn_ext_prop(stall, "res://assets/nature/Flower_4_Group.gltf", new Vector3(-0.22f, cy, 0.24f), -0.4f, (Vector3.One * 0.85f), false);
-            _spawn_ext_prop(stall, "res://assets/nature/Mushroom_Laetiporus.gltf", new Vector3(0.45f, cy, 0.22f), 0.5f, (Vector3.One * 0.72f), false);
-            _spawn_ext_prop(stall, "res://assets/fishing/crate-bottles.glb", new Vector3(0.98f, cy, 0.24f), -0.2f, (Vector3.One * 0.65f), false);
+            // The wildflower meshes are field-sized and rooted below their origins.
+            _add_box_visual(stall, "HerbTray", new Vector3(-0.62f, cy + 0.05f, 0.23f), new Vector3(1.29f, 0.10f, 0.56f), _mat_wood_dark);
+            _spawn_ext_prop(stall, "res://assets/nature/Flower_3_Group.gltf", new Vector3(-0.97f, cy + 0.10f, 0.23f), 0.30f, Vector3.One * 0.36f, false);
+            _spawn_ext_prop(stall, "res://assets/nature/Flower_4_Group.gltf", new Vector3(-0.26f, cy + 0.10f, 0.24f), -0.4f, Vector3.One * 0.31f, false);
+            _spawn_ext_prop(stall, "res://assets/nature/Mushroom_Laetiporus.gltf", new Vector3(0.285f, cy + 0.064f, 0.18f), 0.5f, Vector3.One * 0.40f, false);
+            _spawn_ext_prop(stall, "res://assets/fishing/crate-bottles.glb", new Vector3(0.94f, cy, 0.24f), -0.055f, Vector3.One * 0.58f, false);
         }
         else if (_m3 == 2)
         {
@@ -2405,13 +2484,13 @@ public partial class VillageBuilder : RefCounted
             StandardMaterial3D cheese_mat = _get_color_mat("cheese_gold", new Color(0.96f, 0.78f, 0.28f), 0.78f);
             foreach (Variant bx in new GArray { -0.95f, -0.58f, -0.22f })
             {
-                MeshInstance3D loaf = _add_box_visual(stall, "BreadLoaf", new Vector3(VFloat(bx), (cy + 0.08f), 0.22f), new Vector3(0.28f, 0.14f, 0.18f), bread_mat);
+                MeshInstance3D loaf = _add_box_visual(stall, "BreadLoaf", new Vector3(VFloat(bx), cy + 0.07f, 0.22f), new Vector3(0.28f, 0.14f, 0.18f), bread_mat);
                 if ((loaf != null))
                 {
                     loaf.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
                 }
             }
-            foreach (Variant cx_off in new GArray { 0.34f, 0.34f })
+            for (int layer = 0; layer < 2; layer++)
             {
                 MeshInstance3D wheel = new MeshInstance3D();
                 CylinderMesh cm = new CylinderMesh();
@@ -2422,11 +2501,11 @@ public partial class VillageBuilder : RefCounted
                 wheel.Mesh = cm;
                 wheel.MaterialOverride = cheese_mat;
                 wheel.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-                wheel.Position = new Vector3(VFloat(cx_off), (cy + (((VFloat(cx_off) == 0.34f) ? 0.06f : 0.17f))), 0.22f);
+                wheel.Position = new Vector3(0.34f, cy + (layer + 0.5f) * cm.Height, 0.22f);
                 stall.AddChild(wheel);
             }
-            _spawn_ext_prop(stall, "res://assets/npcs/mug_full.gltf", new Vector3(0.82f, cy, 0.20f), 0.4f, (Vector3.One * 0.95f), false);
-            _spawn_ext_prop(stall, "res://assets/npcs/mug_full.gltf", new Vector3(1.06f, cy, 0.28f), -0.3f, (Vector3.One * 0.95f), false);
+            _spawn_ext_prop(stall, "res://assets/npcs/mug_full.gltf", new Vector3(0.74f, cy + 0.142f, 0.22f), 0.4f, Vector3.One * 0.595f, false);
+            _spawn_ext_prop(stall, "res://assets/npcs/mug_full.gltf", new Vector3(1.07f, cy + 0.142f, 0.24f), -0.3f, Vector3.One * 0.595f, false);
         }
         else
         {
@@ -2434,14 +2513,15 @@ public partial class VillageBuilder : RefCounted
             for (int ci = 0; ci < cloth_cols.Count; ci++)
             {
                 StandardMaterial3D cmat = _get_color_mat(VStr(VArr(cloth_cols[ci])[0]), VColor(VArr(cloth_cols[ci])[1]), 0.90f);
-                MeshInstance3D bolt = _add_box_visual(stall, "ClothBolt", new Vector3((-0.92f + ((float)(ci) * 0.34f)), (cy + 0.08f), 0.22f), new Vector3(0.28f, 0.15f, 0.46f), cmat);
+                MeshInstance3D bolt = _add_box_visual(stall, "ClothBolt", new Vector3((-0.92f + ((float)(ci) * 0.34f)), cy + 0.075f, 0.22f), new Vector3(0.28f, 0.15f, 0.46f), cmat);
                 if ((bolt != null))
                 {
                     bolt.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
                 }
             }
-            _spawn_ext_prop(stall, "res://assets/npcs/spellbook_open.gltf", new Vector3(0.25f, (cy + 0.04f), 0.25f), 0.15f, (Vector3.One * 0.95f), false);
-            _spawn_ext_prop(stall, "res://assets/fishing/chest.glb", new Vector3(0.92f, cy, 0.22f), -0.25f, (Vector3.One * 0.48f), false);
+            var book = _spawn_ext_prop(stall, "res://assets/npcs/spellbook_open.gltf", new Vector3(0.25f, cy + 0.057f, 0.25f), 0.15f, Vector3.One * 0.65f, false);
+            if (book != null) book.Rotation = new Vector3(-PI * 0.5f, 0.15f, 0f);
+            _spawn_ext_prop(stall, "res://assets/fishing/chest.glb", new Vector3(0.93f, cy, 0.22f), -0.12f, Vector3.One * 0.48f, false);
         }
     }
 
@@ -2778,6 +2858,32 @@ public partial class VillageBuilder : RefCounted
         }
     }
 
+    private void BuildWharfRails(Node3D dock, float deckY)
+    {
+        // One continuous return per side: no repeated corner posts, and no
+        // Variant conversion of Vector2 endpoints to a zero Vector3.
+        foreach (float side in new[] { -1f, 1f })
+        {
+            var anchors = new[]
+            {
+                new Vector3(side * 3.62f, deckY, -8.35f),
+                new Vector3(side * 3.62f, deckY, -3.65f),
+                new Vector3(side * 1.25f, deckY, -3.65f)
+            };
+            Vector3 high = Vector3.Up * 0.82f;
+            Vector3 low = Vector3.Up * 0.46f;
+            for (int i = 0; i < anchors.Length; ++i)
+            {
+                Vector3 anchor = anchors[i];
+                _add_cylinder_visual(dock, "WharfGuardPost", anchor + low, 0.09f, 0.11f, 0.96f, _mat_dock_oak);
+                _add_rope_ring_visual(dock, "WharfGuardRopeWrap", anchor + high, 0.09f, 0.13f, _mat_rope);
+                if (i == 0) continue;
+                _spawn_rope_span(dock, "WharfRopeTop", anchors[i - 1] + high, anchor + high, 0.036f, _mat_rope);
+                _spawn_rope_span(dock, "WharfRopeMid", anchors[i - 1] + low, anchor + low, 0.030f, _mat_rope);
+            }
+        }
+    }
+
     public void _build_fishing_dock(Node3D root, StaticBody3D colliders, Node3D terrain)
     {
         Vector2 v_xz = new Vector2(VILLAGE_CENTER.X, VILLAGE_CENTER.Z);
@@ -2944,6 +3050,8 @@ public partial class VillageBuilder : RefCounted
         }
         _add_box_visual(dock, "WharfThresholdSill", new Vector3(0.0f, (wharf_top_y - 0.05f), -10.68f), new Vector3(3.86f, 0.16f, 0.24f), _mat_dock_oak);
         _add_box_collider(colliders, new Transform3D(d_basis, (dock.Position + (d_basis * new Vector3(0.0f, (wharf_top_y - 0.19f), -9.60f)))), new Vector3(3.75f, 0.38f, 2.40f));
+        // A walkable deck surface, not the shoreline datum below the pier.
+        root.SetMeta("dock_arrival_xyz", dock.Position + d_basis * new Vector3(0f, wharf_top_y, -9.60f));
         foreach (Variant _it6 in new GArray { -1.0f, 1.0f })
         {
             float side_s = VFloat(_it6);
@@ -2980,29 +3088,20 @@ public partial class VillageBuilder : RefCounted
         _add_box_visual(dock, "WharfStallCanopy", new Vector3(-2.45f, (wharf_top_y + 3.18f), -6.00f), new Vector3(2.25f, 0.09f, 3.35f), mat_stall_awning, new Vector3(0.0f, 0.0f, -0.18f));
         _add_box_visual(dock, "WharfStallValance", new Vector3(-1.38f, (wharf_top_y + 2.92f), -6.00f), new Vector3(0.06f, 0.18f, 3.32f), mat_awning_trim);
         _add_box_visual(dock, "WharfStallCounter", new Vector3(-2.05f, (wharf_top_y + 0.54f), -6.00f), new Vector3(0.76f, 1.08f, 2.30f), _mat_wood_trim);
-        _spawn_wall_sconce(dock, new Vector3(-1.58f, (wharf_top_y + 2.55f), -6.00f), (PI * 0.5f), true);
-        _spawn_glb_scene(dock, (fdir + "chest.glb"), new Vector3(-2.95f, (wharf_top_y + 0.02f), -7.25f), 0.35f, Vector3.Inf, (Vector3.One * 1.08f));
-        _spawn_glb_scene(dock, (fdir + "barrel.glb"), new Vector3(-3.00f, (wharf_top_y + 0.02f), -5.95f), 1.4f, Vector3.Inf, (Vector3.One * 1.06f));
-        _spawn_glb_scene(dock, (fdir + "crate.glb"), new Vector3(-2.85f, (wharf_top_y + 0.02f), -4.85f), -0.25f, Vector3.Inf, (Vector3.One * 1.08f));
-        _spawn_glb_scene(dock, (fdir + "tool-paddle.glb"), new Vector3(-2.20f, (wharf_top_y + 0.02f), -7.35f), 0.0f, new Vector3(0.22f, 0.40f, 0.14f), (Vector3.One * 1.25f));
+        // Seat the backplate on the seaward stall upright; leave the opening clear.
+        _spawn_wall_sconce(dock, new Vector3(-1.49f, wharf_top_y + 2.55f, -4.55f), PI * 0.5f, true);
+        // Fit stores between the counter and guard rope. Rest the paddle on
+        // the rear post instead of planting it through the countertop.
+        _spawn_glb_scene(dock, fdir + "chest.glb", new Vector3(-3.00f, wharf_top_y, -6.91f), 0.035f, Vector3.Inf, Vector3.One * 0.625f);
+        _spawn_glb_scene(dock, fdir + "barrel.glb", new Vector3(-3.00f, wharf_top_y, -6.00f), 1.4f, Vector3.Inf, Vector3.One * 0.64f);
+        _spawn_glb_scene(dock, fdir + "crate.glb", new Vector3(-2.97f, wharf_top_y, -5.08f), -0.1f, Vector3.Inf, Vector3.One * 0.61f);
+        _spawn_glb_scene(dock, fdir + "tool-paddle.glb", new Vector3(-2.59f, wharf_top_y + 0.009f, -7.76f), 0f, new Vector3(0f, 0.41f, 0.297f), Vector3.One * 0.95f);
         _add_box_collider(colliders, new Transform3D(d_basis, (dock.Position + (d_basis * new Vector3(-2.55f, (wharf_top_y + 0.62f), -6.02f)))), new Vector3(1.95f, 1.25f, 3.25f));
-        _spawn_glb_scene(dock, (fdir + "barrel.glb"), new Vector3(2.85f, (wharf_top_y + 0.02f), -7.05f), 0.7f, Vector3.Inf, (Vector3.One * 1.10f));
-        _spawn_glb_scene(dock, (fdir + "crate-bottles.glb"), new Vector3(2.85f, (wharf_top_y + 0.02f), -5.75f), -0.45f, Vector3.Inf, (Vector3.One * 1.08f));
-        _spawn_glb_scene(dock, (fdir + "crate.glb"), new Vector3(2.20f, (wharf_top_y + 0.02f), -4.55f), 0.20f, Vector3.Inf, (Vector3.One * 1.05f));
+        _spawn_glb_scene(dock, fdir + "barrel.glb", new Vector3(2.80f, wharf_top_y, -7.28f), 0.70f);
+        _spawn_glb_scene(dock, fdir + "crate-bottles.glb", new Vector3(2.80f, wharf_top_y, -5.91f), -0.14f, Vector3.Inf, Vector3.One * 0.89f);
+        _spawn_glb_scene(dock, fdir + "crate.glb", new Vector3(2.55f, wharf_top_y, -4.55f), 0.15f, Vector3.Inf, Vector3.One * 0.89f);
         _add_box_collider(colliders, new Transform3D(d_basis, (dock.Position + (d_basis * new Vector3(2.70f, (wharf_top_y + 0.46f), -5.90f)))), new Vector3(1.45f, 0.95f, 3.15f));
-        List<GArray> wharf_rail_segments = new List<GArray> { new GArray { new Vector2(-3.62f, -8.35f), new Vector2(-3.62f, -3.65f) }, new GArray { new Vector2(-3.62f, -3.65f), new Vector2(-1.25f, -3.65f) }, new GArray { new Vector2(3.62f, -8.35f), new Vector2(3.62f, -3.65f) }, new GArray { new Vector2(3.62f, -3.65f), new Vector2(1.25f, -3.65f) } };
-        foreach (GArray rseg in wharf_rail_segments)
-        {
-            Vector2 a2 = VVec2(rseg[0]);
-            Vector2 b2 = VVec2(rseg[1]);
-            foreach (Variant pt2 in new GArray { a2, b2 })
-            {
-                _add_cylinder_visual(dock, "WharfGuardPost", new Vector3(VVec3(pt2).X, (wharf_top_y + 0.46f), VVec3(pt2).Y), 0.09f, 0.11f, 0.96f, _mat_dock_oak);
-                _add_rope_ring_visual(dock, "WharfGuardRopeWrap", new Vector3(VVec3(pt2).X, (wharf_top_y + 0.80f), VVec3(pt2).Y), 0.09f, 0.13f, _mat_rope);
-            }
-            _spawn_rope_span(dock, "WharfRopeTop", new Vector3(a2.X, (wharf_top_y + 0.82f), a2.Y), new Vector3(b2.X, (wharf_top_y + 0.82f), b2.Y), 0.036f, _mat_rope);
-            _spawn_rope_span(dock, "WharfRopeMid", new Vector3(a2.X, (wharf_top_y + 0.46f), a2.Y), new Vector3(b2.X, (wharf_top_y + 0.46f), b2.Y), 0.030f, _mat_rope);
-        }
+        BuildWharfRails(dock, wharf_top_y);
         float pier_deck_base_y = (pier_top_y - 0.928f);
         List<float> pier_zs = new List<float> { -2.25f, 0.25f, 2.75f, 5.25f, 7.75f, 10.25f, 12.75f, 15.25f };
         foreach (float pz in pier_zs)
@@ -3048,8 +3147,12 @@ public partial class VillageBuilder : RefCounted
         {
             Vector2 pa = VVec2(pseg[0]);
             Vector2 pb = VVec2(pseg[1]);
-            _spawn_rope_span(dock, "PierRopeTop", new Vector3(pa.X, (pier_top_y + 0.76f), pa.Y), new Vector3(pb.X, (pier_top_y + 0.76f), pb.Y), 0.032f, _mat_rope);
-            _spawn_rope_span(dock, "PierRopeMid", new Vector3(pa.X, (pier_top_y + 0.42f), pa.Y), new Vector3(pb.X, (pier_top_y + 0.42f), pb.Y), 0.025f, _mat_rope);
+            bool fromWharf = pa.Y < -3.5f;
+            float startX = fromWharf ? Mathf.Sign(pa.X) * 1.25f : pa.X;
+            float high = fromWharf ? wharf_top_y + 0.82f : pier_top_y + 0.76f;
+            float low = fromWharf ? wharf_top_y + 0.46f : pier_top_y + 0.42f;
+            _spawn_rope_span(dock, "PierRopeTop", new Vector3(startX, high, pa.Y), new Vector3(pb.X, pier_top_y + 0.76f, pb.Y), 0.032f, _mat_rope);
+            _spawn_rope_span(dock, "PierRopeMid", new Vector3(startX, low, pa.Y), new Vector3(pb.X, pier_top_y + 0.42f, pb.Y), 0.025f, _mat_rope);
         }
         float low_top_y = 0.65f;
         _spawn_glb_scene(dock, (fdir + "platform-planks.glb"), new Vector3(2.05f, 0.90f, 4.25f), 0.0f, new Vector3(0.37f, (PI * 0.5f), 0.0f), new Vector3(0.90f, 1.0f, 1.05f));

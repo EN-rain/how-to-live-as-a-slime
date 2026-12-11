@@ -3,6 +3,9 @@ render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_lambert_wrap, specu
 
 global uniform float u_weather_wetness;
 
+#include "res://shaders/sluice_stone.gdshaderinc"
+uniform sampler2D sluice_sediment : source_color, filter_linear_mipmap, repeat_enable;
+
 group_uniforms MeadowGrass;
 uniform vec3 grass_sun_color : source_color = vec3(0.32, 0.56, 0.20);
 uniform vec3 grass_mid_color : source_color = vec3(0.23, 0.44, 0.15);
@@ -44,6 +47,7 @@ uniform float slope_threshold : hint_range(0.3, 0.98, 0.01) = 0.46;
 uniform float slope_softness : hint_range(0.01, 0.2, 0.01) = 0.04;
 uniform float surface_roughness : hint_range(0.0, 1.0, 0.01) = 0.92;
 uniform sampler2D detail_rock_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D ground_grain : source_color, filter_linear_mipmap, repeat_enable;
 
 varying vec2 v_xz;
 varying float v_world_y;
@@ -102,22 +106,20 @@ float seg_dist2d(vec2 p, vec2 a, vec2 b) {
 
 void fragment() {
 	// 1. Rich Natural Meadow with organic loam & moss mottling (zero procedural noise in fragment!)
-	vec3 det_tex_flat = texture(detail_rock_tex, v_xz * 0.14).rgb;
-	float det_luma_flat = dot(det_tex_flat, vec3(0.3333));
-
 	float canopy_blend = v_macro_pat * 0.68 + v_med_pat * 0.32;
-	vec3 g_col = mix(grass_deep_color, grass_mid_color, smoothstep(0.25, 0.56, canopy_blend));
+	mediump vec3 g_col = mix(grass_deep_color, grass_mid_color, smoothstep(0.25, 0.56, canopy_blend));
 	g_col = mix(g_col, grass_sun_color, smoothstep(0.50, 0.82, canopy_blend));
 	// Subtle dry clover & warm soil pockets breaking up uniform grass expanses (linear RGB!)
 	float loam_pocket = smoothstep(0.68, 0.90, v_med_pat) * (1.0 - smoothstep(0.45, 0.75, v_macro_pat));
 	g_col = mix(g_col, vec3(0.068, 0.085, 0.018), loam_pocket * 0.36);
-	g_col *= mix(0.88, 1.12, det_luma_flat);
+	// Preserve the meadow's old average value without imposing a boulder UV atlas on soil.
+	g_col *= 0.90;
 
 	// 1b. Regional World Biome Ground Palettes (all literals in LINEAR RGB space!)
 	float w_noise = (v_macro_pat - 0.5) * 14.0 + (v_med_pat - 0.5) * 7.5;
 	// Highland Alpine Tundra & Heather above 58m
 	float highland_t = smoothstep(56.0, 96.0, v_world_y + (v_macro_pat - 0.5) * 12.0);
-	vec3 highland_col = mix(vec3(0.042, 0.088, 0.020), vec3(0.068, 0.054, 0.026), smoothstep(0.40, 0.78, v_med_pat));
+	mediump vec3 highland_col = mix(vec3(0.042, 0.088, 0.020), vec3(0.068, 0.054, 0.026), smoothstep(0.40, 0.78, v_med_pat));
 	g_col = mix(g_col, highland_col, highland_t * 0.62);
 
 	// Webwood Spider Domain: Wide deep mossy leaf-litter humus + silk-dusted nest clearing
@@ -125,10 +127,10 @@ void fragment() {
 	float d_spider = length(d_spider_v);
 	if (d_spider < 194.0) {
 		float w_web = 1.0 - smoothstep(78.0, 184.0, d_spider + w_noise * 1.45);
-		vec3 forest_moss = mix(vec3(0.010, 0.028, 0.014), vec3(0.026, 0.034, 0.030), smoothstep(0.24, 0.76, v_med_pat));
+		mediump vec3 forest_moss = mix(vec3(0.010, 0.028, 0.014), vec3(0.026, 0.034, 0.030), smoothstep(0.24, 0.76, v_med_pat));
 		g_col = mix(g_col, forest_moss, w_web * 0.93);
 		float glade_dirt = (1.0 - smoothstep(4.0, 24.0, d_spider + w_noise * 1.3)) * smoothstep(0.19, 0.73, v_med_pat);
-		vec3 spider_earth = mix(vec3(0.032, 0.038, 0.026), vec3(0.072, 0.068, 0.064), smoothstep(0.32, 0.82, v_med_pat));
+		mediump vec3 spider_earth = mix(vec3(0.032, 0.038, 0.026), vec3(0.072, 0.068, 0.064), smoothstep(0.32, 0.82, v_med_pat));
 		g_col = mix(g_col, spider_earth, glade_dirt * 0.72);
 		float silk_dust = (1.0 - smoothstep(8.0, 24.0, d_spider + w_noise * 0.45)) * smoothstep(0.46, 0.84, v_med_pat);
 		g_col = mix(g_col, vec3(0.14, 0.17, 0.20), silk_dust * 0.26);
@@ -139,10 +141,10 @@ void fragment() {
 	float d_wolf = length(d_wolf_v);
 	if (d_wolf < 145.0) {
 		float w_crag = 1.0 - smoothstep(48.0, 136.0, d_wolf + w_noise * 1.35);
-		vec3 pine_duff = mix(vec3(0.024, 0.046, 0.015), vec3(0.058, 0.036, 0.017), smoothstep(0.24, 0.80, v_med_pat));
+		mediump vec3 pine_duff = mix(vec3(0.024, 0.046, 0.015), vec3(0.058, 0.036, 0.017), smoothstep(0.24, 0.80, v_med_pat));
 		g_col = mix(g_col, pine_duff, w_crag * 0.82);
 		float den_scree = 1.0 - smoothstep(12.0, 32.0, length(v_xz - vec2(290.0, -242.0)) + w_noise * 0.60);
-		vec3 scree_col = mix(vec3(0.056, 0.052, 0.044), vec3(0.095, 0.088, 0.076), smoothstep(0.22, 0.78, v_med_pat));
+		mediump vec3 scree_col = mix(vec3(0.056, 0.052, 0.044), vec3(0.095, 0.088, 0.076), smoothstep(0.22, 0.78, v_med_pat));
 		g_col = mix(g_col, scree_col, den_scree * 0.76);
 	}
 
@@ -151,13 +153,13 @@ void fragment() {
 	float swamp_wet_gloss = 0.0;
 	if (d_rat < 178.0) {
 		float w_rat = 1.0 - smoothstep(58.0, 164.0, d_rat + w_noise * 1.35);
-		vec3 bog_moss = mix(vec3(0.013, 0.036, 0.015), vec3(0.038, 0.048, 0.017), smoothstep(0.24, 0.78, v_med_pat));
+		mediump vec3 bog_moss = mix(vec3(0.013, 0.036, 0.015), vec3(0.038, 0.048, 0.017), smoothstep(0.24, 0.78, v_med_pat));
 		g_col = mix(g_col, bog_moss, w_rat * 0.80);
 		float court_earth = 1.0 - smoothstep(26.0, 62.0, length((v_xz - vec2(460.0, 379.0)) * vec2(0.76, 0.70)) + w_noise * 0.65);
-		vec3 court_loam = mix(mud_dark_color * 0.56, vec3(0.042, 0.046, 0.028), smoothstep(0.25, 0.75, v_med_pat));
+		mediump vec3 court_loam = mix(mud_dark_color * 0.56, vec3(0.042, 0.046, 0.028), smoothstep(0.25, 0.75, v_med_pat));
 		g_col = mix(g_col, court_loam, court_earth * 0.60);
 		float bog_bank = (1.0 - smoothstep(21.22, 21.92, v_world_y + (v_med_pat - 0.5) * 0.24)) * (1.0 - smoothstep(82.0, 136.0, d_rat));
-		vec3 peat_mud = mix(vec3(0.018, 0.019, 0.013), mud_dark_color * 0.58, smoothstep(0.25, 0.75, v_med_pat));
+		mediump vec3 peat_mud = mix(vec3(0.018, 0.019, 0.013), mud_dark_color * 0.58, smoothstep(0.25, 0.75, v_med_pat));
 		g_col = mix(g_col, peat_mud, bog_bank * 0.84);
 		swamp_wet_gloss = bog_bank * smoothstep(0.75, 0.94, v_upness) * 0.68;
 		float rat_mud = 1.0 - smoothstep(4.2, 9.8, length(v_xz - vec2(460.0, 343.0)) + w_noise * 0.35);
@@ -168,17 +170,17 @@ void fragment() {
 	float d_skel = length(v_xz - vec2(-820.0, 328.0));
 	if (d_skel < 108.0) {
 		float w_sk = 1.0 - smoothstep(36.0, 102.0, d_skel + w_noise * 1.25);
-		vec3 moor_col = mix(vec3(0.024, 0.068, 0.017), vec3(0.046, 0.064, 0.021), smoothstep(0.24, 0.76, v_med_pat));
+		mediump vec3 moor_col = mix(vec3(0.024, 0.068, 0.017), vec3(0.046, 0.064, 0.021), smoothstep(0.24, 0.76, v_med_pat));
 		g_col = mix(g_col, moor_col, w_sk * 0.68);
 		float plaza_verge = 1.0 - smoothstep(10.0, 23.0, length(v_xz - vec2(-820.0, 338.0)) + w_noise * 0.45);
-		vec3 verge_rock = mix(vec3(0.046, 0.045, 0.038), vec3(0.068, 0.064, 0.052), smoothstep(0.25, 0.75, v_med_pat));
+		mediump vec3 verge_rock = mix(vec3(0.046, 0.045, 0.038), vec3(0.068, 0.064, 0.052), smoothstep(0.25, 0.75, v_med_pat));
 		g_col = mix(g_col, verge_rock, plaza_verge * 0.68);
 	}
 
 	// Northern Subalpine Pine-Duff & Slate Region (z < -420) + Alpine Hot Springs Travertine (12, -760)
 	if (v_xz.y < -420.0 && v_world_y > beach_height + 1.0) {
 		float north_biome = smoothstep(-420.0, -700.0, v_xz.y + w_noise * 2.2) * (1.0 - v_rock_mask * 0.45);
-		vec3 subalpine_duff = mix(vec3(0.026, 0.042, 0.018), vec3(0.052, 0.050, 0.044), smoothstep(0.24, 0.78, v_med_pat));
+		mediump vec3 subalpine_duff = mix(vec3(0.026, 0.042, 0.018), vec3(0.052, 0.050, 0.044), smoothstep(0.24, 0.78, v_med_pat));
 		g_col = mix(g_col, subalpine_duff, north_biome * 0.62);
 	}
 	vec2 rel_hs = v_xz - vec2(12.0, -760.0);
@@ -187,17 +189,26 @@ void fragment() {
 	float hs_ell = length(vec2(hs_along / 22.0, hs_perp / 14.0));
 	if (hs_ell < 2.2) {
 		float w_rim = 1.0 - smoothstep(0.95, 2.05, hs_ell + w_noise * 0.045);
-		vec3 alpine_gravel = mix(vec3(0.036, 0.044, 0.030), vec3(0.062, 0.064, 0.052), smoothstep(0.24, 0.78, v_med_pat));
+		mediump vec3 alpine_gravel = mix(vec3(0.036, 0.044, 0.030), vec3(0.062, 0.064, 0.052), smoothstep(0.24, 0.78, v_med_pat));
 		g_col = mix(g_col, alpine_gravel, w_rim * 0.72 * smoothstep(0.50, 0.85, v_upness));
-		float w_basin = 1.0 - smoothstep(0.55, 1.15, hs_ell + w_noise * 0.03);
-		vec3 travertine = mix(vec3(0.088, 0.096, 0.086), vec3(0.118, 0.124, 0.112), smoothstep(0.22, 0.76, v_macro_pat * 0.55 + v_med_pat * 0.45));
-		g_col = mix(g_col, travertine, w_basin * 0.82);
+		// Thin mineral deposits follow each pool's elevation rather than
+		// flattening the whole hillside into one grey oval.
+		float basin = 1.0 - smoothstep(0.52, 1.05, hs_ell + w_noise * 0.022);
+		float level = mix(75.66, 72.82, smoothstep(-10.0, -6.2, hs_along));
+		level = mix(level, 70.46, smoothstep(6.0, 9.9, hs_along));
+		float bank = v_world_y - level + (v_med_pat - 0.5) * 0.12;
+		float deposit = smoothstep(-0.08, 0.14, bank) * (1.0 - smoothstep(0.19, 0.43, bank));
+		float wet = 1.0 - smoothstep(-0.10, 0.11, bank);
+		mediump vec3 stone = mix(vec3(0.063, 0.070, 0.048), vec3(0.112, 0.097, 0.061), smoothstep(0.23, 0.76, v_med_pat));
+		stone = mix(stone, vec3(0.176, 0.158, 0.107), deposit * 0.88);
+		stone = mix(stone, vec3(0.028, 0.057, 0.050), wet * 0.88);
+		g_col = mix(g_col, stone, basin * mix(0.38, 0.91, max(deposit, wet)));
 	}
 
 	// Western Amber Mesa Steppe Region (x < -260) + Box-Canyon Wadi Oasis (-920, -110) — Linear RGB!
 	if (v_xz.x < -240.0 && v_xz.y > -480.0 && v_xz.y < 680.0 && v_world_y > beach_height + 1.2) {
 		float west_fade = smoothstep(-240.0, -540.0, v_xz.x + w_noise * 3.0) * smoothstep(-480.0, -240.0, v_xz.y) * (1.0 - smoothstep(420.0, 680.0, v_xz.y));
-		vec3 steppe_ochre = mix(vec3(0.068, 0.036, 0.015), vec3(0.118, 0.062, 0.024), smoothstep(0.22, 0.80, v_macro_pat * 0.55 + v_med_pat * 0.45));
+		mediump vec3 steppe_ochre = mix(vec3(0.068, 0.036, 0.015), vec3(0.118, 0.062, 0.024), smoothstep(0.22, 0.80, v_macro_pat * 0.55 + v_med_pat * 0.45));
 		if (v_rock_mask > 0.005) {
 			float iron_band = 0.5 + 0.5 * sin(v_world_y * 0.38 + v_macro_pat * 2.4);
 			steppe_ochre = mix(steppe_ochre, vec3(0.052, 0.026, 0.012), iron_band * v_rock_mask * 0.55);
@@ -210,11 +221,13 @@ void fragment() {
 	float oa_wadi = length(vec2(oa_along / 24.0, oa_perp / 13.0));
 	if (oa_wadi < 2.6) {
 		float lush_bank = (1.0 - smoothstep(0.75, 1.35, oa_wadi + w_noise * 0.04)) * smoothstep(-10.0, 12.0, oa_perp + 14.0);
-		vec3 oasis_loam = mix(vec3(0.022, 0.048, 0.016), grass_mid_color * 0.90, smoothstep(0.25, 0.75, v_med_pat));
+		mediump vec3 oasis_loam = mix(vec3(0.022, 0.048, 0.016), grass_mid_color * 0.90, smoothstep(0.25, 0.75, v_med_pat));
 		g_col = mix(g_col, oasis_loam, lush_bank * 0.82);
 		float w_sand = 1.0 - smoothstep(0.45, 0.92, oa_wadi + w_noise * 0.025);
-		vec3 wet_oasis_sand = mix(vec3(0.088, 0.062, 0.030), vec3(0.115, 0.082, 0.042), smoothstep(0.25, 0.75, v_med_pat));
-		g_col = mix(g_col, wet_oasis_sand, w_sand * 0.88);
+		mediump vec3 wet_oasis_sand = mix(vec3(0.088, 0.062, 0.030), vec3(0.115, 0.082, 0.042), smoothstep(0.25, 0.75, v_med_pat));
+		float bank = v_world_y - 45.18 + (v_med_pat - 0.5) * 0.10;
+		wet_oasis_sand = mix(vec3(0.044, 0.034, 0.020), wet_oasis_sand * 1.26, smoothstep(-0.04, 0.25, bank));
+		g_col = mix(g_col, wet_oasis_sand, w_sand * (0.88 - 0.40 * smoothstep(0.31, 0.64, bank)));
 	}
 
 	// 1c. Winding Continent Dirt Trails linking World Hubs (zero fragment noise!)
@@ -255,11 +268,18 @@ void fragment() {
 			}
 		}
 		if (trail_mask > 0.002) {
-			vec3 trail_col = mix(mud_verge_color * 0.72, mix(mud_dark_color, mud_light_color, v_med_pat * 0.65), smoothstep(0.15, 0.70, trail_mask));
+			mediump vec3 trail_col = mix(mud_verge_color * 0.72, mix(mud_dark_color, mud_light_color, v_med_pat * 0.65), smoothstep(0.15, 0.70, trail_mask));
 			trail_col = mix(trail_col, mud_dark_color * 0.76, rut_core * 0.45);
 			g_col = mix(g_col, trail_col, trail_mask * 0.88);
 		}
 	}
+
+	// Apply the tileable ground texture after the biome and trail tints, not under
+	// them. Use its luminance only; the local soil, scree and mineral hues stay intact.
+	vec2 grain_uv = vec2(v_xz.x * 0.8 - v_xz.y * 0.6, v_xz.x * 0.6 + v_xz.y * 0.8);
+	grain_uv = grain_uv * 0.165 + vec2(v_macro_pat, v_med_pat) * 0.22;
+	float grain_luma = dot(texture(ground_grain, grain_uv).rgb, vec3(0.299, 0.587, 0.114));
+	g_col *= clamp(1.0 + (grain_luma - 0.242) * 1.18, 0.82, 1.21);
 
 	// Slope Soil/Gravel Verge right below rocky cliffs
 	float slope_soil = (1.0 - smoothstep(0.52, 0.78, v_upness)) * (1.0 - v_rock_mask);
@@ -284,7 +304,7 @@ void fragment() {
 		float ring_mud = max(ring_ew_lanes, ring_ns_lanes);
 		float mud_mask = clamp(max(max(plaza_mud, ring_mud), max(ew_mud, ns_mud)), 0.0, 1.0);
 		float mud_var = smoothstep(0.22, 0.78, v_med_pat * 0.65 + v_macro_pat * 0.35);
-		vec3 mud_col = mix(mud_dark_color, mud_light_color, mud_var);
+		mediump vec3 mud_col = mix(mud_dark_color, mud_light_color, mud_var);
 		// Darker wet cart-rut tracks right alongside the stone road edges & ring loop
 		float rut_avenues = max(
 			(1.0 - smoothstep(1.8, 5.2, abs(vr.y))) * step(abs(vr.x), 58.5),
@@ -296,21 +316,21 @@ void fragment() {
 		);
 		float rut_zone = max(rut_avenues, rut_ring);
 		mud_col = mix(mud_col, mud_dark_color * 0.85, rut_zone * 0.58);
-		vec3 verge_mix = mix(mud_verge_color, mud_col, smoothstep(0.12, 0.58, mud_mask));
+		mediump vec3 verge_mix = mix(mud_verge_color, mud_col, smoothstep(0.12, 0.58, mud_mask));
 		g_col = mix(g_col, verge_mix, mud_mask);
 	}
 
 	// 2. Steep Rocky Mountain Cliffs (cool slate rock only on true vertical crags > 62°)
 	float high_crag_rock = smoothstep(110.0, 150.0, v_world_y) * (1.0 - smoothstep(0.45, 0.65, v_upness));
 	float total_rock = clamp(max(v_rock_mask, high_crag_rock), 0.0, 1.0);
-	vec3 ground_col = g_col;
+	mediump vec3 ground_col = g_col;
 	if (total_rock > 0.001) {
 		float rock_t = smoothstep(0.25, 0.75, v_rock_fbm);
-		vec3 slate_rock = mix(rock_dark_color, rock_light_color, rock_t);
-		vec3 cool_granite = mix(alpine_rock_color * 0.85, alpine_rock_color * 1.15, rock_t);
+		mediump vec3 slate_rock = mix(rock_dark_color, rock_light_color, rock_t);
+		mediump vec3 cool_granite = mix(alpine_rock_color * 0.85, alpine_rock_color * 1.15, rock_t);
 		float alpine_mask = smoothstep(alpine_height - alpine_blend, alpine_height + alpine_blend, v_world_y);
-		vec3 cliff_col = mix(slate_rock, cool_granite, alpine_mask);
-		vec3 det_cliff = texture(detail_rock_tex, vec2(v_xz.x + v_xz.y, v_world_y) * 0.16).rgb;
+		mediump vec3 cliff_col = mix(slate_rock, cool_granite, alpine_mask);
+		mediump vec3 det_cliff = texture(detail_rock_tex, vec2(v_xz.x + v_xz.y, v_world_y) * 0.16).rgb;
 		float det_cliff_luma = dot(det_cliff, vec3(0.3333));
 		cliff_col *= mix(0.64, 1.44, det_cliff_luma) * mix(vec3(0.92, 0.94, 0.98), vec3(1.08, 1.04, 0.98), det_cliff.r);
 		ground_col = mix(g_col, cliff_col, total_rock);
@@ -330,7 +350,7 @@ void fragment() {
 	float wet_gloss = swamp_wet_gloss;
 	if (v_world_y < beach_height + beach_blend + 2.5) {
 		float dune_var = smoothstep(0.24, 0.78, v_med_pat * 0.68 + v_macro_pat * 0.32);
-		vec3 s_col = mix(sand_dark_color, sand_light_color, dune_var);
+		mediump vec3 s_col = mix(sand_dark_color, sand_light_color, dune_var);
 		// Sunlit dune crests slightly brighter warm cream
 		s_col = mix(s_col, sand_light_color * 1.06, smoothstep(0.85, 0.99, v_upness) * 0.35);
 		float wet_jitter = (v_med_pat - 0.5) * 1.15 + (v_macro_pat - 0.5) * 0.55;
@@ -345,7 +365,7 @@ void fragment() {
 		// Olive-sage coastal dune scrub belt along the transition into meadow grass
 		float scrub_belt = smoothstep(beach_height - beach_blend * 0.85, beach_height, y_warped) *
 			(1.0 - smoothstep(beach_height + beach_blend * 0.15, beach_height + beach_blend + 1.8, y_warped));
-		vec3 dune_scrub_col = vec3(0.24, 0.34, 0.062);
+		mediump vec3 dune_scrub_col = vec3(0.24, 0.34, 0.062);
 		ground_col = mix(ground_col, dune_scrub_col, scrub_belt * 0.55 * (1.0 - v_rock_mask));
 
 		float eff_beach = beach_mask * (1.0 - v_rock_mask * 0.82);
@@ -355,8 +375,20 @@ void fragment() {
 
 	float rain_w = clamp(u_weather_wetness, 0.0, 1.0);
 	float rain_sheen = rain_w * (0.45 + 0.55 * v_wet_puddle) * (1.0 - snow_mask);
-	ALBEDO = ground_col * v_height_shade * mix(1.0, 0.84, rain_w * (1.0 - snow_mask * 0.7));
 	float dry_rough = mix(mix(surface_roughness, 0.80, snow_mask), 0.34, wet_gloss);
+	// Only the overlaid forecourt and the dry lip above the swamp shore.
+	if (d_rat < 63.0 && v_world_y > 21.40 && v_world_y < 24.3) {
+		vec3 wp = vec3(v_xz.x,v_world_y,v_xz.y);
+		float weight = sluice_mask(wp) * smoothstep(21.40,21.76,v_world_y);
+		if (weight > 0.001) {
+			vec3 rock_n = NORMAL;
+			vec3 rock_albedo = ground_col;
+			sluice_finish(wp,VERTEX,detail_rock_tex,sluice_sediment,weight,rock_albedo,rock_n,dry_rough);
+			ground_col = rock_albedo;
+			NORMAL = rock_n;
+		}
+	}
+	ALBEDO = ground_col * v_height_shade * mix(1.0, 0.84, rain_w * (1.0 - snow_mask * 0.7));
 	ROUGHNESS = mix(dry_rough, 0.28, rain_sheen * 0.78);
 	METALLIC = 0.0;
 }

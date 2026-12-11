@@ -17,9 +17,11 @@ uniform float macro_scale : hint_range(0.005, 0.2, 0.005) = 0.025;
 uniform float roughness : hint_range(0.0, 1.0, 0.01) = 0.75;
 
 group_uniforms GrassMap;
+uniform float terrain_grass_height_scale = 1.0;
 uniform sampler2D grass_map : hint_default_white, filter_linear;
 uniform vec4 grass_map_bounds = vec4(-1200.0, -900.0, 2600.0, 3800.0);
 uniform vec2 u_webwood_center = vec2(-410.0, 480.0);
+uniform vec4 u_grass_sight = vec4(0.0); // Player position and visual radius in metres
 
 varying vec3 v_ground_root;
 varying float v_blade_height;
@@ -43,6 +45,22 @@ float value_noise(vec2 p) {
 	float c = hash21(i + vec2(0.0, 1.0));
 	float d = hash21(i + vec2(1.0, 1.0));
 	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Fold only the tufts crossing the view of the player. Sample the root once
+// per tuft, not a different bend at each leaf tip, so the blades stay intact.
+float sightline_height(vec3 root, vec3 camera_pos) {
+	vec2 delta = root.xz - u_grass_sight.xz;
+	if (u_grass_sight.w <= 0.0 || dot(delta, delta) >= 100.0) {
+		return 1.0;
+	}
+	vec3 ray = camera_pos - u_grass_sight.xyz;
+	float t = clamp(dot(delta, ray.xz) / max(dot(ray.xz, ray.xz), 0.01), 0.0, 1.0);
+	float clearance = mix(u_grass_sight.y, camera_pos.y, t) - root.y;
+	float width = mix(u_grass_sight.w, 0.46, t);
+	float inside = 1.0 - smoothstep(width * 0.74, width + 0.65, length(delta - ray.xz * t));
+	float near_ground = 1.0 - smoothstep(0.85, 2.0, abs(clearance));
+	return 1.0 - 0.88 * inside * near_ground;
 }
 
 void vertex() {
@@ -78,6 +96,13 @@ void vertex() {
 	v_ground_root = mix(v_ground_root, wolf_heather, wolf_w * 0.78);
 	v_wolf_w = wolf_w;
 
+	// Keep alpine sedge cooler and oasis scrub more ochre at both grass LODs.
+	vec2 alpine = xz - vec2(12.0, -760.0);
+	vec2 oasis = xz - vec2(-920.0, -110.0);
+	float pine_w = 1.0 - smoothstep(625.0, 3600.0, dot(alpine, alpine));
+	float sand_w = 1.0 - smoothstep(625.0, 3600.0, dot(oasis, oasis));
+	v_ground_root *= vec3(1.0) + pine_w * vec3(-0.18, -0.28, 0.18) + sand_w * vec3(0.28, -0.24, -0.16);
+
 	// Terrain Grass Map lookup (R = density, G = height multiplier, B = species bias)
 	vec2 gm_uv = clamp((xz - grass_map_bounds.xy) / grass_map_bounds.zw, vec2(0.0), vec2(1.0));
 	vec3 gm = texture(grass_map, gm_uv).rgb;
@@ -86,14 +111,21 @@ void vertex() {
 	// Blade height fraction (0 at root, 1 at tip)
 	float h = clamp(VERTEX.y * 1.35, 0.0, 1.0);
 	v_blade_height = h;
-	VERTEX.y *= mix(0.86, 1.16, gm.g) * mix(1.0, 0.58, webwood_w) * mix(1.0, 1.18, ruins_w * (1.0 - webwood_w));
+	VERTEX.y *= mix(0.86, 1.16, gm.g) * mix(1.0, 0.58, webwood_w) * mix(1.0, 1.18, ruins_w * (1.0 - webwood_w)) * terrain_grass_height_scale;
+	VERTEX.y *= sightline_height(MODEL_MATRIX[3].xyz, CAMERA_POSITION_WORLD);
 
 	// Multi-frequency wind sway on upper blade (amplified during gusts & rainstorms)
-	float wind_boost = 1.0 + u_wind_strength * 2.1;
-	float breeze = sin(TIME * (2.2 + u_wind_strength * 1.4) + xz.x * 0.18 + xz.y * 0.14) * 0.08 * wind_boost * (h * h);
-	breeze += sin(TIME * (4.1 + u_wind_strength * 1.8) + xz.x * 0.45 - xz.y * 0.35) * 0.03 * wind_boost * (h * h);
-	VERTEX.x += breeze;
-	VERTEX.z += breeze * 0.65;
+    // A traveling wind front in world space. The local basis keeps individually
+    // rotated blades aligned to the same breeze; roots stay pinned at h = 0.
+    const vec2 wind_dir = vec2(0.85, 0.5268);
+    float wind = clamp(u_wind_strength, 0.0, 1.0);
+    float phase = TIME * 1.24 - dot(xz, wind_dir) * 0.33;
+    float swell = 0.48 + 0.52 * smoothstep(-0.28, 0.88, sin(phase));
+    float sway = h * h * (0.036 + 0.125 * wind) * swell;
+    sway += h * h * sin(TIME * 3.05 + xz.x * 0.43 - xz.y * 0.36) * (0.019 + 0.034 * wind);
+    float local_scale = inversesqrt(max(dot(MODEL_MATRIX[0].xz, MODEL_MATRIX[0].xz), 0.0001));
+    vec2 local_wind = vec2(dot(wind_dir, MODEL_MATRIX[0].xz), dot(wind_dir, MODEL_MATRIX[2].xz)) * local_scale;
+    VERTEX.xz += local_wind * sway;
 
 
 	// Normal aligns predominantly skyward with subtle lateral curve for soft Ghibli lighting

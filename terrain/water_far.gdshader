@@ -30,6 +30,9 @@ void fragment() {
 	float ndv_f = dot(n_view, view_dir);
 	if (ndv_f < 0.06) {
 		n_view = normalize(mix(n_view, view_up, clamp((0.06 - ndv_f) / 0.14, 0.0, 1.0)));
+		// At grazing angles even an upward blend can face away from VIEW.
+		// Keep the slope, but avoid invalid back-facing water highlights.
+		n_view = normalize(n_view + view_dir * max(0.0, 0.005 - dot(n_view, view_dir)));
 	}
 	NORMAL = n_view;
 	ALBEDO = deep_color;

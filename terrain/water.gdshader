@@ -25,7 +25,7 @@ uniform float slime_submersion = 0.0;
 uniform int active_wake_count = 0;
 uniform vec4 wake_points[12]; // .xz = world position, .y = age (<0 unused), .w = initial energy
 
-uniform sampler2D depth_texture : hint_depth_texture, filter_linear_mipmap;
+uniform sampler2D depth_texture : hint_depth_texture, filter_linear, repeat_disable;
 
 varying vec2 v_uv;
 varying vec2 v_world_xz;
@@ -173,6 +173,9 @@ void fragment() {
 		float ndv_f = dot(n_view, view_dir);
 		if (ndv_f < 0.06) {
 			n_view = normalize(mix(n_view, view_up, clamp((0.06 - ndv_f) / 0.14, 0.0, 1.0)));
+			// At grazing angles even an upward blend can face away from VIEW.
+			// Keep the slope, but avoid invalid back-facing water highlights.
+			n_view = normalize(n_view + view_dir * max(0.0, 0.005 - dot(n_view, view_dir)));
 		}
 		NORMAL = n_view;
 		ALBEDO = deep_color;
@@ -226,6 +229,9 @@ void fragment() {
 		float ndv_raw = dot(n_view, view_dir);
 		if (ndv_raw < 0.06) {
 			n_view = normalize(mix(n_view, view_up, clamp((0.06 - ndv_raw) / 0.14, 0.0, 1.0)));
+			// At grazing angles even an upward blend can face away from VIEW.
+			// Keep the slope, but avoid invalid back-facing water highlights.
+			n_view = normalize(n_view + view_dir * max(0.0, 0.005 - dot(n_view, view_dir)));
 		}
 		NORMAL = n_view;
 

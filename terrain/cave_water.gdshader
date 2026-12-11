@@ -6,6 +6,8 @@ uniform vec3 shallow_color : source_color = vec3(0.14, 0.56, 0.64);
 uniform vec3 deep_color : source_color = vec3(0.02, 0.13, 0.24);
 uniform vec3 foam_color : source_color = vec3(0.84, 0.96, 1.0);
 uniform vec3 waterfall_impact_world = vec3(0.0);
+uniform bool landmark_pool = false;
+uniform float impact_radius = 12.0;
 uniform float flow_speed : hint_range(0.0, 4.0, 0.05) = 0.75;
 uniform float caustic_strength : hint_range(0.0, 2.0, 0.05) = 1.0;
 uniform float swamp_turbidity : hint_range(0.0, 1.0, 0.02) = 0.0;
@@ -17,7 +19,7 @@ uniform float slime_submersion = 0.0;
 uniform int active_wake_count = 0;
 uniform vec4 wake_points[12]; // .xz = world position, .y = age (<0 unused), .w = initial energy
 
-uniform sampler2D depth_texture : hint_depth_texture, filter_linear_mipmap;
+uniform sampler2D depth_texture : hint_depth_texture, filter_linear, repeat_disable;
 
 varying vec3 v_world_pos;
 varying vec2 v_uv;
@@ -86,12 +88,14 @@ vec3 sample_cave_waves(vec2 world_xz, float time_val, float feather) {
 	// 2. Waterfall radial wave train
 	vec2 d_wf_v = world_xz - waterfall_impact_world.xz;
 	float d_wf = length(d_wf_v);
-	if (d_wf > 0.05 && d_wf < 12.5) {
+	if (d_wf > 0.05 && d_wf < impact_radius) {
 		vec2 dir_wf = d_wf_v / d_wf;
-		float wf_env = (1.0 - smoothstep(1.2, 12.0, d_wf)) * feather;
-		float ph_wf = d_wf * 3.8 - time_val * 5.6;
-		h += sin(ph_wf) * 0.038 * wf_env;
-		grad += dir_wf * (cos(ph_wf) * 3.8 * 0.038 * wf_env);
+		float wf_env = (1.0 - smoothstep(0.52, impact_radius, d_wf)) * feather;
+		float disturbance = sin(dot(d_wf_v, vec2(1.10, -0.72)) + time_val * 0.6);
+		float ph_wf = d_wf * 4.2 - time_val * 5.6 + 0.72 * disturbance;
+		float amplitude = (landmark_pool ? 0.014 : 0.020) * wf_env;
+		h += sin(ph_wf) * amplitude;
+		grad += dir_wf * (cos(ph_wf) * 4.2 * amplitude);
 	}
 
 	float rad_s = max(slime_radius, 0.45);
@@ -155,6 +159,8 @@ vec3 sample_cave_waves(vec2 world_xz, float time_val, float feather) {
 void vertex() {
 	v_uv = UV;
 	v_col = COLOR;
+	// PlaneMesh has no vertex colours and supplies white by default, not a river.
+	if (swamp_turbidity > 0.8) { v_col.g = 0.0; }
 	if (!is_waterfall) {
 		v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 		float feather = clamp(v_col.r, 0.0, 1.0);
@@ -202,19 +208,30 @@ void fragment() {
 		float top_fade = smoothstep(0.0, 0.03, v_uv.y);
 		float bot_fade = 1.0 - smoothstep(0.84, 1.00, v_uv.y);
 		float end_fade = top_fade * bot_fade;
+		if (landmark_pool && !is_veil) { end_fade = smoothstep(0.0, 0.025, v_uv.y) * (1.0 - smoothstep(0.94, 1.0, v_uv.y)); }
 
 		float core_veins = smoothstep(0.24, 0.74, streak1 * 0.50 + streak2 * 0.34 + droplets * 0.16);
 		float aerated = smoothstep(is_veil ? 0.36 : 0.42, 0.84, streak2 * 0.56 + droplets * 0.44);
 		float spark = pow(clamp(droplets * streak2 * 1.65, 0.0, 1.0), 3.2);
-		float lip_spill = exp(-pow((v_uv.y - 0.16) / 0.075, 2.0)) * top_fade;
+		float lip_delta = (v_uv.y - 0.16) / 0.075;
+		float lip_spill = exp(-lip_delta * lip_delta) * top_fade;
 
 		float foam_w = clamp(aerated * (is_veil ? 0.85 : 0.65) + lip_spill * 0.62 + spark * 0.45, 0.0, 1.0);
 		vec3 base_aqua = mix(vec3(0.08, 0.46, 0.60), shallow_color, 0.65);
-		vec3 wf_col = mix(base_aqua, foam_color, foam_w);
+		vec3 wf_col = mix(base_aqua, foam_color, foam_w * (landmark_pool ? 0.72 : 1.0));
 		float veil_fade = is_veil ? (0.30 + 0.58 * aerated + 0.35 * spark) : (0.54 + 0.38 * core_veins);
 
+		// Shallow, sunlit spillways should read as the same body of water
+		// over rock shadow. Reserve the lightest streaks for broken aeration.
+		if (landmark_pool) {
+			float streak = smoothstep(0.29, 0.78, streak1 * 0.70 + streak2 * 0.30);
+			wf_col = mix(vec3(0.035, 0.34, 0.40), vec3(0.21, 0.68, 0.71), streak);
+			wf_col = mix(wf_col, vec3(0.82, 0.96, 0.95), smoothstep(0.34, 0.93, foam_w));
+			veil_fade = is_veil ? (0.09 + 0.54 * aerated) : (0.72 + 0.23 * core_veins);
+		}
 		ALBEDO = wf_col;
-		EMISSION = wf_col * (0.16 + 0.24 * core_veins + 0.28 * aerated + 0.30 * spark) * end_fade;
+		EMISSION = wf_col * (landmark_pool ? (0.53 + 0.20 * core_veins + 0.18 * aerated)
+			: (0.16 + 0.24 * core_veins + 0.28 * aerated + 0.30 * spark)) * end_fade;
 		ROUGHNESS = mix(0.14, 0.36, foam_w);
 		SPECULAR = 0.48;
 		ALPHA = clamp(side_fade * end_fade * veil_fade * (is_veil ? 0.76 : 0.92), 0.0, 0.92);
@@ -235,6 +252,12 @@ void fragment() {
 
 		// 1. High-Frequency Perturbed Surface Normals + Micro-Ripples -> Specular Glinting Waves
 		float stream_drift = is_stream * t * 0.95;
+		// Fade into the gravel at varying widths along a mapped stream.
+		// The channel centre and simulation path stay fixed.
+		float run = v_uv.y * 8.4;
+		float bend = sin(run) * 0.040 + sin(run * 2.17 + 0.6) * 0.024;
+		float strand = abs(v_uv.x - 0.5 - bend);
+		mesh_feather *= mix(1.0, 1.0 - smoothstep(0.22, 0.44, strand), is_stream);
 		vec3 wave_info = sample_cave_waves(v_world_pos.xz, TIME, mesh_feather);
 		// Rotated noise capillary slopes using analytic gradient (3x fewer hash evaluations)
 		mat2 cap_rot = mat2(vec2(0.866, -0.5), vec2(0.5, 0.866));
@@ -264,7 +287,7 @@ void fragment() {
 		vec3 cave_key_v = normalize(mat3(VIEW_MATRIX) * normalize(vec3(0.32, 0.88, 0.36)));
 		vec3 half_v = normalize(cave_key_v + normalize(VIEW));
 		float water_glint = pow(max(dot(NORMAL, half_v), 1e-4), 48.0);
-		float ripple_crest = smoothstep(0.004, 0.032, wave_info.x) * mesh_feather;
+		float ripple_crest = smoothstep(0.004, 0.032, wave_info.x) * mesh_feather * (landmark_pool ? 0.32 : 0.55);
 		float ripple_trough = smoothstep(0.004, 0.036, -wave_info.x) * mesh_feather;
 
 		// 2. Crisp Dual-Octave Voronoi Filament Caustics (zero axis-aligned grid artifacts)
@@ -277,7 +300,7 @@ void fragment() {
 		float foam_lace = smoothstep(0.32, 0.76, lace_lo * 0.62 + lace_hi * 0.38);
 
 		float d_wf = length(v_world_pos.xz - waterfall_impact_world.xz);
-		float wf_froth = (1.0 - smoothstep(0.6, 4.2, d_wf)) * (0.45 + 0.55 * sin(d_wf * 5.2 - TIME * 5.5)) * (1.0 - is_stream) * mesh_feather * foam_lace;
+		float wf_froth = (1.0 - smoothstep(0.45, min(4.2, impact_radius), d_wf)) * (0.70 + 0.30 * sin(d_wf * 5.2 - TIME * 5.5 + lace_lo * 2.3)) * (1.0 - is_stream) * mesh_feather * foam_lace;
 
 		float slime_shadow = 0.0;
 		float slime_meniscus = 0.0;
@@ -293,7 +316,7 @@ void fragment() {
 		}
 
 		float depth_warp = max(water_depth + (lace_lo - 0.5) * mix(0.18, 0.05, is_stream), 0.0);
-		float shore_lace = smoothstep(0.06, 0.16, depth_warp) * (1.0 - smoothstep(0.18, 0.36, depth_warp)) * foam_lace * 0.24 * smoothstep(0.20, 0.55, v_col.r) * (1.0 - 0.72 * is_stream);
+		float shore_lace = smoothstep(0.06, 0.16, depth_warp) * (1.0 - smoothstep(0.18, 0.36, depth_warp)) * foam_lace * (landmark_pool ? 0.52 : 0.24) * smoothstep(0.20, 0.55, v_col.r) * (1.0 - 0.72 * is_stream);
 		float total_foam = clamp(shore_lace + wf_froth * 0.55, 0.0, 0.88);
 
 		// 4. Multi-Depth Water Albedo, Clear Downward Bathymetry Sightlines & Crisp Aqua Ripple Rings
@@ -302,6 +325,9 @@ void fragment() {
 		vec3 lake_base = mix(shallow_color, lake_mid, shallow_t);
 		lake_base = mix(lake_base, deep_color * vec3(0.76, 0.90, 1.15), deep_t * 0.88);
 		vec3 stream_base = mix(stream_shallow, shallow_color * 0.65, smoothstep(0.02, 0.14, water_depth));
+		float vein = smoothstep(0.52, 0.94, lace_lo * 0.72 + lace_hi * 0.28);
+		stream_base = mix(stream_base * 0.60, stream_base, smoothstep(0.08, 0.31, strand));
+		stream_base += foam_color * (vein * 0.18 * smoothstep(0.08, 0.23, strand));
 		vec3 base_water = mix(lake_base, stream_base, is_stream);
 		base_water *= (1.0 - slime_shadow) * (1.0 - ripple_trough * 0.16);
 		base_water += vec3(0.16, 0.48, 0.56) * (caust * 0.18) + mix(vec3(0.28, 0.78, 0.90), shallow_color * 1.4, swamp_turbidity) * (ripple_crest * mix(0.48, 0.16, swamp_turbidity) + slime_meniscus * 0.18);
@@ -309,10 +335,10 @@ void fragment() {
 		base_water = mix(base_water, fresnel_tint, fresnel * mix(0.34, 0.22, swamp_turbidity) * mesh_feather);
 		vec3 water_col = mix(base_water, foam_color, total_foam);
 
-		float edge_fade_dist = mix(0.38, 0.048, is_stream);
+		float edge_fade_dist = mix(landmark_pool ? 0.24 : 0.38, 0.048, is_stream);
 		float edge_fade = smoothstep(0.0, edge_fade_dist, water_depth) * mesh_feather;
 		float optical_depth = shallow_t * 0.52 + deep_t * 0.48;
-		float lake_alpha = mix(0.17, 0.48, optical_depth) + fresnel * 0.16 + ripple_crest * 0.16;
+		float lake_alpha = (landmark_pool ? mix(0.32, 0.61, optical_depth) : mix(0.17, 0.48, optical_depth)) + fresnel * 0.16 + ripple_crest * 0.16;
 		lake_alpha = mix(lake_alpha, mix(0.76, 0.92, optical_depth) + fresnel * 0.06, swamp_turbidity);
 		float stream_alpha = mix(0.24, 0.46, smoothstep(0.02, 0.12, water_depth)) + fresnel * 0.14 + ripple_crest * 0.14;
 		float base_alpha = mix(lake_alpha, stream_alpha, is_stream);
