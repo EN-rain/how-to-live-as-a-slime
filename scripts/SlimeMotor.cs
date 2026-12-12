@@ -14,6 +14,8 @@ public partial class SlimeMotor : RefCounted
     public const int LAYER_TERRAIN = 1;
     public const int LAYER_SLIMES = 2;
     public const int LAYER_OBSTACLES = 4;
+    internal const int LAYER_WORLD = LAYER_TERRAIN | LAYER_OBSTACLES;
+    private PhysicsRayQueryParameters3D _passengerRay;
     public static readonly int LAYER_SOLID = ((LAYER_TERRAIN | LAYER_OBSTACLES) | LAYER_SLIMES);
     public const int PROBE_STEPS = 2;
     public const int MAX_PROBE_STEPS = 12;
@@ -146,6 +148,22 @@ public partial class SlimeMotor : RefCounted
         {
             _query_params_excluded.Exclude = ToGodotTypedArray(_exclude);
         }
+    }
+
+    internal bool ContactVisible(Vector3 target)
+    {
+        Vector3 start = model.center();
+        if (!start.IsFinite() || !target.IsFinite()) return false;
+        if (start.DistanceSquaredTo(target) < .000001f) return true;
+        _passengerRay ??= new PhysicsRayQueryParameters3D
+        {
+            CollisionMask = LAYER_WORLD, CollideWithAreas = false,
+            CollideWithBodies = true, HitFromInside = true
+        };
+        _passengerRay.From = start;
+        _passengerRay.To = target;
+        using var hit = _space().IntersectRay(_passengerRay);
+        return hit.Count == 0;
     }
 
     public PhysicsDirectSpaceState3D _space()

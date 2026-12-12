@@ -35,8 +35,10 @@ public partial class TerritoryExchanges : Node
         if(slime==null || slime.is_dead || GetTree().Paused) return;
         if(UseAt(slime.GlobalPosition))GetViewport().SetInputAsHandled();
     }
-    // Explicit input, never proximity-auto-unlocks. Used by the same live-world integration probe.
-    public bool UseAt(Vector3 position)
+    // F belongs to this stop when a passenger is also in range.
+    internal bool HasStop(Vector3 position) => NearestStop(position) != null;
+
+    private string NearestStop(Vector3 position)
     {
         string nearest=null; float best=3.35f*3.35f;
         foreach(var stop in _stops) {
@@ -45,6 +47,13 @@ public partial class TerritoryExchanges : Node
             if(Mathf.Abs(delta.Y)>2.5f || d>=best) continue;
             nearest=stop.Key;best=d;
         }
+        return nearest;
+    }
+
+    // Explicit input, never proximity-auto-unlocks. Used by the same live-world integration probe.
+    public bool UseAt(Vector3 position)
+    {
+        string nearest = NearestStop(position);
         if(nearest==null || World?.player_slime==null)return false;
         switch(nearest) {
             case "HerbCounter":

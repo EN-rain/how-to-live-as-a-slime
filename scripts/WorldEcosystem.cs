@@ -181,6 +181,7 @@ public partial class WorldEcosystem : Node3D
         expansion.AddChild(humanoids);
         WildlifeTerritories.Add(this, _terrain, wildlife);
         RegisterHumanoidTerritories(humanoids);
+        _stations = humanoids.GetNodeOrNull<TerritoryExchanges>("AlpineRoadCamp/TerritoryExchanges");
     }
 
     partial void RegisterHumanoidTerritories(Node3D root);
@@ -600,6 +601,9 @@ public partial class WorldEcosystem : Node3D
         actor.hp_bar_height = (float)(DFloat(cfg, "hp_h", 2.35f));
         actor.body_radius = (float)(DFloat(cfg, "rad", 0.55f));
         actor.is_small_critter = is_small;
+        if (is_small) actor.body_height = VFloat(cfg["target_height"]);
+        actor.can_ride = is_small && actor.role == LivingActor.RoleKind.ANIMAL &&
+            actor.faction == LivingActor.Faction.NEUTRAL && actor.territory_radius > 0f;
         if (cfg.ContainsKey("gait"))
         {
             actor.proc_gait = str(cfg["gait"]);
@@ -960,6 +964,7 @@ public partial class WorldEcosystem : Node3D
         }
         float dt = minf(delta, 0.05f);
         _frame_counter += 1;
+        RenderCompanion();
         _village_provoked_timer = maxf(0.0f, (_village_provoked_timer - dt));
         if (_groupProvokedTimers.Count > 0)
         {
@@ -1017,7 +1022,7 @@ public partial class WorldEcosystem : Node3D
             }
             foreach (LivingActor act in actors)
             {
-                if ((!(is_instance_valid(act)) || !(act.is_alive())))
+                if (!is_instance_valid(act) || act.riding || !act.is_alive())
                 {
                     continue;
                 }
@@ -1124,6 +1129,11 @@ public partial class WorldEcosystem : Node3D
         {
             _check_slime_body_slam();
             _resolve_slime_actor_overlap(dt);
+            StepPassengerInteraction();
+        }
+        else
+        {
+            EndContactSession();
         }
     }
 
@@ -1247,7 +1257,7 @@ public partial class WorldEcosystem : Node3D
                 for (int i = 0; i < bucket.Count; i++)
                 {
                     LivingActor act = bucket[i];
-                    if ((((act == null) || !(is_instance_valid(act))) || !(act.is_alive())))
+                    if (!is_instance_valid(act) || act.riding || !act.is_alive())
                     {
                         continue;
                     }
@@ -1307,7 +1317,7 @@ public partial class WorldEcosystem : Node3D
                 for (int i = 0; i < bucket.Count; i++)
                 {
                     LivingActor act = bucket[i];
-                    if (((((act == null) || !(is_instance_valid(act))) || !(act.is_alive())) || (act._slam_grace > 0.0f)))
+                    if (!is_instance_valid(act) || act.riding || !act.is_alive() || act._slam_grace > 0f)
                     {
                         continue;
                     }
@@ -1366,6 +1376,7 @@ public partial class WorldEcosystem : Node3D
 
     public void clear_all_slime_aggro()
     {
+        EndContactSession();
         _village_provoked_timer = 0.0f;
         _groupProvokedTimers.Clear();
         foreach (LivingActor act in actors)

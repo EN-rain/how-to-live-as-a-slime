@@ -83,6 +83,9 @@ public partial class LivingActor : Node3D
     public float attack_damage = 16.0f;
     public float attack_cooldown = 1.25f;
     public float body_radius = 0.55f;
+    public float body_height = 1.8f;
+    public bool can_ride;
+    public bool riding;
     public float hp_bar_height = 2.25f;
     public Vector2 velocity_xz = Vector2.Zero;
     public Vector2 knockback_xz = Vector2.Zero;
@@ -296,6 +299,7 @@ public partial class LivingActor : Node3D
 
     public bool apply_damage(float amount, Vector2 push_xz, Node attacker = null, bool is_slime_hit = false)
     {
+        if (riding) return false;
         if ((!(is_alive()) || !(is_finite(amount))))
         {
             return false;
@@ -449,6 +453,7 @@ public partial class LivingActor : Node3D
 
     public void step_ai(float dt, Node ecosystem, float rain_intensity, bool is_night, bool village_provoked)
     {
+        if (riding) return;
         _slam_grace = maxf(0.0f, (_slam_grace - dt));
         _atk_cd = maxf(0.0f, (_atk_cd - dt));
         _leap_cd = maxf(0.0f, (_leap_cd - dt));
@@ -813,6 +818,7 @@ public partial class LivingActor : Node3D
 
     public void step_animation_lod(float delta, float dist_sq, int frame_idx, bool cave_hidden)
     {
+        if (riding) return;
         if (!(Visible))
         {
             return;

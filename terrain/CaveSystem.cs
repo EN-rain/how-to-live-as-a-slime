@@ -4006,7 +4006,7 @@ public partial class CaveSystem : Node3D
             float ut = ((float)(iu) / (float)(u_segs));
             float u_off = ((((ut * 2.0f) - 1.0f)) * half_span_u);
             float u_world_loc = (wf_loc.X + u_off);
-            float end_w = pow(sin((ut * PI)), 0.45f);
+            float end_w = iu == 0 || iu == u_segs ? 0.0f : pow(sin(ut * PI), 0.45f);
             float ch_u = smoothstep(0.0f, 1.0f, clampf((absf(u_off) / 1.28f), 0.0f, 1.0f));
             float crag = ((0.26f * sin(((u_off * 1.45f) + 0.6f))) + (0.13f * cos(((u_off * 3.1f) - 0.9f))));
             float s_lip = lerpf((s_back - 1.2f), ((wf_loc.Z + lerpf(0.52f, 1.45f, ch_u)) + ((crag * 0.34f) * ch_u)), end_w);
