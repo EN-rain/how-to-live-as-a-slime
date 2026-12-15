@@ -45,6 +45,13 @@ func run() -> void:
     game = current_scene
     terrain = game.get_node("TerrainScene")
     player = game.get_node("Slime")
+    # The main scene enters before the world is populated on an async Play.
+    while root.get_node_or_null("WorldReadinessOverlay") != null:
+        if Time.get_ticks_usec()-start > 300_000_000:
+            push_error("World never became ready")
+            quit(1)
+            return
+        await process_frame
     await frames(30)
     var world := game.get_node("WorldEcosystem")
     print("TERR LOAD us=", Time.get_ticks_usec()-start, " base=", baseline,
@@ -240,7 +247,7 @@ func wolf_west(pocket: Node3D) -> void:
 
 func return_to_menu() -> void:
     var hud:=game.get_node("HudLayer/Hud")
-    hud.call("open_menu","settings")
+    hud.call("open_menu","notebook")
     await process_frame
     for item in hud.find_children("*","Button",true,false):
         if item.text=="Return to Main Menu":

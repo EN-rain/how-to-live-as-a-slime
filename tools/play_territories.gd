@@ -401,7 +401,7 @@ func photo(name:String) -> void:
     expect(code==OK,"real walking camera "+name)
 
 func press_named_in_game_menu(name:String) -> void:
-    hud.call("open_menu","settings")
+    hud.call("open_menu","notebook")
     await idle(4)
     for b in hud.find_children("*","Button",true,false):
         if b.text==name:

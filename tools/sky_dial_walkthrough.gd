@@ -102,21 +102,26 @@ func check_hud(size_name: String) -> void:
 	var place := location.find_child("PlaceName", true, false) as Label
 	var clock := overlay.get_node("SkyTime") as Label
 	var weather := overlay.get_node("SkyWeather") as Label
-	var prompt := overlay.get_node("CornerKeyHints") as Control
+	var pocket := overlay.get_node("PocketMap") as Button
 	var gear := hud.get_node("SettingsIconButton") as Button
 	var viewport_rect := root.get_visible_rect()
 	var center_keep_clear := Rect2(viewport_rect.size * Vector2(.25, .26), viewport_rect.size * Vector2(.5, .52))
-	for c in [location, place, clock, weather, prompt, gear, overlay.get_node("SkyCrescent")]:
+	for c in [location, place, clock, weather, pocket, gear, overlay.get_node("SkyCrescent")]:
 		check(viewport_rect.encloses(c.get_global_rect()) and not c.get_global_rect().intersects(center_keep_clear),
 			size_name + " fits and leaves center clear: " + c.name)
-	for label in [place, clock, weather, prompt.find_child("JumpBinding", true, false)]:
+	for label in [place, clock, weather]:
 		var label_size: Vector2 = label.get_theme_font("font").get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, label.get_theme_font_size("font_size"))
 		check(label_size.x <= label.size.x + .1, size_name + " no clipped live text: " + label.text)
-	check(not overlay.has_node("PaintedJumpHint") and prompt.get_global_rect().position.x < viewport_rect.size.x * .10,
-		size_name + " jump and movement keys sit in the lower-left gutter, with no persistent center strip")
+	check(not overlay.has_node("PaintedJumpHint") and not overlay.has_node("CornerKeyHints"),
+		size_name + " movement and jump key chips have been removed")
+	check(absf(place.get_global_rect().get_center().x - viewport_rect.get_center().x) <= 1.0
+		and location.position.y > 0 and location.get_global_rect().end.y < viewport_rect.size.y * .22
+		and not location.get_global_rect().intersects(pocket.get_global_rect())
+		and not location.get_global_rect().intersects(overlay.get_node("SkyCrescent").get_global_rect()),
+		size_name + " area title centered at top, clear of both atlas and clock")
 	var toast := hud.find_child("WorldToast", true, false) as Control
 	if toast != null and toast.is_visible_in_tree():
-		check(not toast.get_global_rect().intersects(prompt.get_global_rect()), size_name + " key hints don't collide with world notices")
+		check(not toast.get_global_rect().intersects(pocket.get_global_rect()), size_name + " atlas stays clear of world notices")
 
 func run() -> void:
 	if not OS.get_user_data_dir().to_lower().contains("slime-sky-qa-"):
@@ -145,7 +150,8 @@ func run() -> void:
 	(guide.find_child("CloseGuideButton", true, false) as Button).pressed.emit()
 	settings_button.pressed.emit()
 	await settle()
-	check(title_settings.is_visible_in_tree() and palette_panel(title_settings), "title Settings sheet uses the same paint and remains interactive")
+	var settings_frame := title_settings.get_theme_stylebox("panel") as StyleBoxTexture
+	check(title_settings.is_visible_in_tree() and settings_frame != null and settings_frame.get_texture_margin(SIDE_LEFT) == 30.0 and settings_frame.get_texture_margin(SIDE_RIGHT) == 48.0, "title Settings has a refined hand-painted notebook frame and remains interactive")
 	var form := title_settings.get_node("VBox/Scroll/Pages/DisplayTab") as Control
 	var sample := form.find_child("UiScaleSlider", true, false) as HSlider
 	var opts := form.find_child("WinModeOpt", true, false) as OptionButton
@@ -211,7 +217,7 @@ func run() -> void:
 	await settle()
 	var back := menu.find_child("BackFromLoad", true, false) as Button
 	var retry_load := menu.find_child("RetryLoad", true, false) as Button
-	if check(back != null and retry_load != null and retry_load.has_focus() and back.is_visible_in_tree(), "asset failure presents usable Retry and Back instead of hanging"):
+	if check(await until(func(): return back != null and retry_load != null and retry_load.has_focus() and back.is_visible_in_tree(), 8.0), "asset failure presents usable Retry and Back instead of hanging"):
 		back.pressed.emit()
 	check(not menu.get_node("LoadingOverlay").is_visible_in_tree(), "Back restores the title instead of retrying automatically")
 	(menu.find_child("PlayButton", true, false) as Button).pressed.emit()
@@ -269,44 +275,43 @@ func run() -> void:
 	var clock := dial.get_node("SkyTime") as Label
 	var weather := dial.get_node("SkyWeather") as Label
 	var sun := dial.get_node("ClearDaySun") as TextureRect
-	var hint := dial.get_node("CornerKeyHints") as Control
-	var key := hint.find_child("JumpBinding", true, false) as Label
-	check(await until(func(): return "Crystal Cave" in place.text and not clock.text.is_empty(), 12), "fresh Play lands on named cave floor with live time")
+	var sign := dial.get_node("PaintedLocationSign") as Control
+	check(await until(func(): return "Crystal Cave" in place.text and not clock.text.is_empty() and sign.is_visible_in_tree() and sign.modulate.a > .9, 12), "fresh Play announces the cave with a live clock")
 	check((dial.find_child("BiomeIllustration", true, false) as TextureRect).texture.resource_path.ends_with("waterfall.png"), "Crystal Cave matches the approved waterfall sign")
 	check_hud("1280×720 cave")
 	await photo("Slime - Sky Dial crystal cave")
+	check(await until(func(): return not sign.visible, 12), "cave title clears after entry")
 	settings.call("set_action_primary_key", "jump", KEY_B)
-	check(await until(func(): return key.text == "B"), "live action label follows the actual rebound Jump key")
+	check(settings.call("get_action_primary_label", "jump") == "B" and not dial.has_node("CornerKeyHints"), "jump rebind works without reviving keyboard indicators")
 	settings.call("set_action_primary_key", "jump", KEY_SPACE)
 	settings.call("set_action_primary_key", "move_forward", KEY_I)
-	var move_key := hint.find_child("MovementBinding0", true, false) as Label
-	check(await until(func(): return move_key.text == "I"), "the movement key chip reflects a real movement rebind")
+	check(settings.call("get_action_primary_label", "move_forward") == "I" and not dial.has_node("CornerKeyHints"), "movement rebind works without a HUD key chip")
 	settings.call("set_action_primary_key", "move_forward", KEY_W)
-	settings.call("set_value", "gameplay", "show_hud_hints", false, false)
-	check(await until(func(): return not hint.is_visible_in_tree()), "Show HUD Hints still hides the painted prompt")
-	settings.call("set_value", "gameplay", "show_hud_hints", true, false)
-	check(await until(func(): return hint.is_visible_in_tree()), "Show HUD Hints restores the painted prompt")
+	await settle(5)
+	check(not sign.visible, "staying in one area does not repeat its title")
 	(hud.get_node("SettingsIconButton") as Button).pressed.emit()
 	await settle()
-	var notebook := hud.find_child("MenuCard", true, false) as PanelContainer
+	var notebook := hud.find_child("SettingsCard", true, false) as PanelContainer
 	check(notebook.is_visible_in_tree() and palette_panel(notebook) and root.get_visible_rect().encloses(notebook.get_global_rect()), "real gear opens an unclipped in-game Settings notebook")
-	var cloud := button_with(notebook, "Cloudy")
-	if check(cloud != null, "world weather control remains reachable"):
-		cloud.pressed.emit()
-		check(await until(func(): return weather.text == "Cloudy" and not sun.visible), "live weather text and dial change from real Settings action")
-	var clear := button_with(notebook, "Clear")
-	if clear != null: clear.pressed.emit()
+	check(button_with(notebook, "Cloudy") == null and button_with(notebook, "Dynamic") == null
+		and button_with(notebook, "Reset Mobile Layout") == null and notebook.find_children("*", "HSlider", true, false).size() == 3,
+		"desktop notebook has three settings sliders, no manual sky overrides or mobile layout")
+	check(button_with(notebook, "Spawn Meadow") == null, "teleport is isolated from normal Settings")
+	# Exercise the live sky without restoring a manual override in Settings.
+	sky.call("set_weather_state", 1, 10.0)
+	check(await until(func(): return weather.text == "Cloudy" and not sun.visible), "live weather text and dial follow changes")
+	sky.call("set_weather_state", 0, 10.0)
 	await photo("Slime - Sky Dial field notebook settings")
 	await tap(KEY_ESCAPE)
 	check(not notebook.is_visible_in_tree(), "Escape closes in-game Settings")
 	await tap(KEY_ESCAPE)
-	var teleport_tab := button_with(notebook, "Teleport Map")
-	if teleport_tab != null: teleport_tab.pressed.emit()
+	var dev_button := button_with(hud, "Dev")
+	if dev_button != null: dev_button.pressed.emit()
 	await settle()
-	var meadow := button_with(notebook, "Spawn Meadow")
-	if check(meadow != null, "real Teleport Map still offers Spawn Meadow"):
+	var meadow := button_with(hud, "Spawn Meadow")
+	if check(meadow != null, "the Dev panel offers Spawn Meadow"):
 		meadow.pressed.emit()
-		check(await until(func(): return "Meadow" in place.text and not notebook.is_visible_in_tree(), 12), "teleport changes area text and closes the notebook")
+		check(await until(func(): return "Meadow" in place.text and sign.is_visible_in_tree() and sign.modulate.a > .9 and not hud.call("is_menu_open"), 12), "teleport changes area text and closes the notebook")
 	root.size = Vector2i(1440, 900)
 	await settle(10)
 	check_hud("1440×900 surface")
