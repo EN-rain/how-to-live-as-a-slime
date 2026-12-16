@@ -3,10 +3,9 @@ using Godot;
 
 namespace HowToLiveAsASlime;
 
-// Presentation only. Never load this palette on the preserved Android/iOS/Web layouts.
+// Shared desktop presentation for the title screen and in-game HUD.
 internal static class SkyDialSkin
 {
-    internal static bool Desktop => OS.GetName() is "Windows" or "macOS" or "Linux" or "FreeBSD" or "NetBSD" or "OpenBSD" or "BSD";
     internal static readonly Color Cream = new("fff0cc");
     internal static readonly Color Sage = new("b0ce9b");
     internal static readonly Color Ink = new("13272c");
@@ -126,6 +125,7 @@ internal static class SkyDialSkin
         track.SetCornerRadiusAll(4);
         var fill = new StyleBoxFlat { BgColor = new Color("a7c596") };
         fill.SetCornerRadiusAll(4);
+        NotebookControls.StyleSliders(t);
         t.SetStylebox("background", "ProgressBar", track);
         t.SetStylebox("fill", "ProgressBar", fill);
         _theme = t;
